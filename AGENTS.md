@@ -3,7 +3,7 @@
 ## Project overview
 
 tmux-assistant-resurrect persists AI coding assistant sessions (Claude Code,
-Cursor Agent CLI, GitHub Copilot CLI, OpenCode, Codex CLI, Pi, Oh My Pi, Grok, Antigravity CLI)
+CodeBuddy Code, Cursor Agent CLI, GitHub Copilot CLI, OpenCode, Codex CLI, Pi, Oh My Pi, Grok, Antigravity CLI)
 across tmux restarts. It hooks into tmux-resurrect to save session IDs and
 restore them automatically.
 
@@ -470,6 +470,45 @@ cat ~/.local/share/tmux/resurrect/assistant-restore.log
   platforms by driving the functions against a fabricated pane table.
 - npm packages are pinned to major versions: `claude-code@^2`,
   `@github/copilot@^1`, `codex@^0`, `opencode-ai@^1`, `pi-coding-agent@^0`.
+
+## CodeBuddy Code
+
+CodeBuddy (`@tencent-ai/codebuddy-code`) is a Node program, seen in `ps` as
+`node /path/to/codebuddy ...`; `cbc` and `codebuddy-code` are aliases. A bare
+`cbc` is not accepted (it is also the COIN-OR solver). Its hook protocol mirrors
+Claude Code's: user hooks live in `$CODEBUDDY_CONFIG_DIR/settings.json` (default
+`~/.codebuddy`), `SessionStart` receives `session_id`, `transcript_path` and a
+`source` of startup/resume/clear/compact, and the hook's `$PPID` is the CodeBuddy
+process (2.157). `/clear` fires `SessionEnd` then `SessionStart` with the new ID.
+
+- The hook state file `codebuddy-<pid>.json` is primary. CodeBuddy's own
+  registry `sessions/<pid>.json` is PID-keyed, so it still separates panes that
+  share a cwd, but `syncSessionId()` runs once per process and the value goes
+  stale after `/clear` or an in-TUI `/resume`. Until that sync, and for `--serve`,
+  `sessionId` is a placeholder (`interactive-<pid>`) that must be ignored.
+- `codebuddy --help` is never executed: it boots the full app (~1.5s), writes
+  into the config directory and refreshes remote config. Its option tables are
+  pinned in `SESSION_FLAGS_FALLBACK_codebuddy` and
+  `OPTION_VALUE_FLAGS_FALLBACK_codebuddy`; re-check them on CodeBuddy upgrades.
+- Replay drops one-shot/server/background modes, worktree and sandbox creation
+  (the saved cwd already is the worktree), and `--header`, whose values are
+  often credentials. A restriction flattened by `ps` (`--disallowedTools`,
+  `--tools`, `--settings`, `--setting-sources`) drops every flag, as for Claude.
+- `test/codebuddy-unit-tests.sh` is hermetic. There is no CI coverage with the
+  real binary: it needs an authenticated account.
+
+## Configuration backups
+
+Every writer of a user-owned config (`tmux-assistant-resurrect.tmux` and the
+`justfile` recipes) calls `backup_config_file()` from `scripts/lib-fs.sh`
+immediately before its `mv`, after the new content has been produced, and
+treats a failed backup as "leave unchanged". Backups go to
+`$(assistant_state_dir)/backups`, never beside the target (dotfiles repos), are
+always 0600, are skipped when identical to the newest backup, and are taken at
+most once per path per run (`_CONFIG_BACKUP_DONE`), so call it directly, not in
+`$()`. A file the installer just created calls `config_backup_mark_created()`.
+Retention keeps the oldest plus the newest `CONFIG_BACKUP_KEEP`; names carry a
+zero-padded sequence so lexical order stays chronological within one second.
 
 ## Antigravity CLI (`agy`)
 

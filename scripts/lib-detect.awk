@@ -23,6 +23,8 @@ function detect_tool(line) {
 		tool = first
 	} else if (first == "cursor-agent") {
 		tool = "cursor"
+	} else if (first == "codebuddy" || first == "codebuddy-code") {
+		tool = "codebuddy"
 	} else if (first == "agent" && word[2] == "--use-system-ca" && word[3] ~ /\/index\.js$/) {
 		tool = "cursor"
 	} else if (first == "node" || first == "nodejs" || first == "bun" ||
@@ -33,6 +35,8 @@ function detect_tool(line) {
 		sub(/^.*\//, "", tool)
 		if (tool == "cursor-agent") {
 			tool = "cursor"
+		} else if (tool == "codebuddy" || tool == "codebuddy-code" || tool == "cbc") {
+			tool = "codebuddy"
 		} else if (tool == "agent" && word[3] == "--use-system-ca" && word[4] ~ /\/index\.js$/) {
 			tool = "cursor"
 		} else if (!(tool == "claude" || tool == "copilot" || tool == "opencode" ||

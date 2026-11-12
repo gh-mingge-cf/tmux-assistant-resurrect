@@ -46,7 +46,7 @@ install-plugins:
 
 # Install assistant integrations (Claude/Cursor hooks + OpenCode plugin;
 # Pi/Oh My Pi need no hook)
-install-hooks: install-claude-hook install-cursor-hook install-opencode-plugin
+install-hooks: install-claude-hook install-codebuddy-hook install-cursor-hook install-opencode-plugin
     @echo "All assistant hooks installed"
 
 # Install Claude Code hooks and OpenCode plugin via the TPM entry point.
@@ -67,6 +67,10 @@ install-claude-hook:
 # Install OpenCode session-tracker plugin (delegates to .tmux entry point above)
 install-opencode-plugin:
     @echo "OpenCode plugin installed via install-claude-hook (shared entry point)"
+
+# CodeBuddy hooks are installed by the same shared TPM entry point.
+install-codebuddy-hook: install-claude-hook
+    @echo "CodeBuddy hooks installed via install-claude-hook (shared entry point)"
 
 # Cursor hooks are installed by the same shared TPM entry point.
 install-cursor-hook: install-claude-hook
@@ -201,13 +205,17 @@ configure-tmux:
     # A mode without owner-write (a group-writable config owned by someone
     # else) is fine at this point: every append has already landed.
     chmod "$conf_mode" "$tmp"
+    if ! backup_config_file "$conf" "$conf_target"; then
+        echo "tmux-assistant-resurrect: $conf left unchanged" >&2
+        exit 0
+    fi
     mv -f "$tmp" "$conf_target"
     trap - EXIT
     echo "Added tmux-assistant-resurrect settings to $conf"
     echo "$tpm_message"
 
 # Remove all installed hooks and config
-uninstall: uninstall-claude-hook uninstall-cursor-hook uninstall-opencode-plugin unconfigure-tmux
+uninstall: uninstall-claude-hook uninstall-codebuddy-hook uninstall-cursor-hook uninstall-opencode-plugin unconfigure-tmux
     @echo ""
     @echo "Uninstalled. You may also want to:"
     @echo "  - Remove TPM: rm -rf ~/.tmux/plugins/"
@@ -285,7 +293,7 @@ uninstall-claude-hook:
         echo "tmux-assistant-resurrect: cannot preserve mode for $settings; left unchanged" >&2
         exit 0
     fi
-    if ! mv -f "$tmp" "$target"; then
+    if ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
         rm -f "$tmp"
         echo "tmux-assistant-resurrect: cannot update $settings; left unchanged" >&2
         exit 0
@@ -294,6 +302,88 @@ uninstall-claude-hook:
     # Hard links, ownership/group, ACLs and xattrs are intentionally not
     # retained; a target in a read-only dotfile store is left unchanged above.
     echo "Claude hooks removed"
+
+# Remove CodeBuddy Code hooks (SessionStart + SessionEnd)
+uninstall-codebuddy-hook:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source "{{repo_dir}}/scripts/lib-fs.sh"
+    settings="${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}/settings.json"
+    if [ ! -f "$settings" ]; then
+        echo "No CodeBuddy settings to modify"
+        exit 0
+    fi
+    # settings.json is commonly a symlink into a dotfiles repo. Resolve it and
+    # publish beside the resolved target so the link survives; keep this
+    # sequence aligned with install_codebuddy_hooks() in tmux-assistant-resurrect.tmux
+    # and with uninstall-cursor-hook below.
+    resolve_rc=0
+    target=$(resolve_symlink_target "$settings") || resolve_rc=$?
+    case "$resolve_rc" in
+        1)
+            echo "tmux-assistant-resurrect: cannot read symlink chain at $settings; left unchanged" >&2
+            exit 0
+            ;;
+        2)
+            echo "tmux-assistant-resurrect: refusing deep or cyclic symlink chain at $settings" >&2
+            exit 0
+            ;;
+    esac
+    target_mode=$(file_mode_of "$target") || {
+        echo "tmux-assistant-resurrect: cannot read mode for $settings; left unchanged" >&2
+        exit 0
+    }
+    tmp=$(mktemp "${target}.tmp.XXXXXX") || {
+        echo "tmux-assistant-resurrect: cannot prepare update for $settings; left unchanged" >&2
+        exit 0
+    }
+    if ! jq '
+        # Remove both hooks in one pass. contains() matching removes old
+        # (unquoted) and new (quoted) forms, so an upgrade leaves no stragglers.
+        (if .hooks.SessionStart then
+            .hooks.SessionStart = [
+                .hooks.SessionStart[] |
+                # A group without a hooks array (CodeBuddy accepts that) is kept as is;
+                # iterating null would abort jq and leave the managed hooks behind.
+                if (.hooks | type) == "array" then
+                    .hooks = [.hooks[] | select((.command // "") | contains("codebuddy-session-track") | not)] |
+                    select(.hooks | length > 0)
+                else . end
+            ] |
+            if .hooks.SessionStart | length == 0 then del(.hooks.SessionStart) else . end
+        else . end) |
+        (if .hooks.SessionEnd then
+            .hooks.SessionEnd = [
+                .hooks.SessionEnd[] |
+                # A group without a hooks array (CodeBuddy accepts that) is kept as is;
+                # iterating null would abort jq and leave the managed hooks behind.
+                if (.hooks | type) == "array" then
+                    .hooks = [.hooks[] | select((.command // "") | contains("codebuddy-session-cleanup") | not)] |
+                    select(.hooks | length > 0)
+                else . end
+            ] |
+            if .hooks.SessionEnd | length == 0 then del(.hooks.SessionEnd) else . end
+        else . end) |
+        if .hooks and (.hooks | length == 0) then del(.hooks) else . end
+    ' "$settings" > "$tmp"; then
+        rm -f "$tmp"
+        echo "tmux-assistant-resurrect: $settings is not valid JSON; left unchanged" >&2
+        exit 0
+    fi
+    if ! chmod "$target_mode" "$tmp"; then
+        rm -f "$tmp"
+        echo "tmux-assistant-resurrect: cannot preserve mode for $settings; left unchanged" >&2
+        exit 0
+    fi
+    if ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        echo "tmux-assistant-resurrect: cannot update $settings; left unchanged" >&2
+        exit 0
+    fi
+    # Atomic replacement requires the resolved target directory to be writable.
+    # Hard links, ownership/group, ACLs and xattrs are intentionally not
+    # retained; a target in a read-only dotfile store is left unchanged above.
+    echo "CodeBuddy hooks removed"
 
 # Remove Cursor Agent CLI hooks without disturbing user-owned hooks.
 uninstall-cursor-hook:
@@ -347,7 +437,7 @@ uninstall-cursor-hook:
         echo "tmux-assistant-resurrect: cannot preserve mode for $settings; left unchanged" >&2
         exit 0
     fi
-    if ! mv -f "$tmp" "$target"; then
+    if ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
         rm -f "$tmp"
         echo "tmux-assistant-resurrect: cannot update $settings; left unchanged" >&2
         exit 0
@@ -408,6 +498,11 @@ unconfigure-tmux:
         tmp=$(mktemp "${conf_target}.tmp.XXXXXX")
         sed "/$begin_marker/,/$end_marker/d" "$conf" > "$tmp"
         chmod "$conf_mode" "$tmp"
+        if ! backup_config_file "$conf" "$conf_target"; then
+            rm -f "$tmp"
+            echo "tmux-assistant-resurrect: $conf left unchanged" >&2
+            exit 0
+        fi
         mv -f "$tmp" "$conf_target"
     fi
 
@@ -416,6 +511,11 @@ unconfigure-tmux:
         tmp=$(mktemp "${conf_target}.tmp.XXXXXX")
         grep -v "resurrect-assistants.conf" "$conf" | grep -v "# tmux-assistant-resurrect" > "$tmp" || true
         chmod "$conf_mode" "$tmp"
+        if ! backup_config_file "$conf" "$conf_target"; then
+            rm -f "$tmp"
+            echo "tmux-assistant-resurrect: $conf left unchanged" >&2
+            exit 0
+        fi
         mv -f "$tmp" "$conf_target"
     fi
 
@@ -467,6 +567,19 @@ status:
         echo "[ok] Claude SessionEnd hook installed"
     else
         echo "[--] Claude SessionEnd hook not installed"
+    fi
+
+    # CodeBuddy hooks
+    codebuddy_settings="${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}/settings.json"
+    if jq -e '.hooks.SessionStart[]?.hooks[]? | select((.command // "") | contains("codebuddy-session-track"))' "$codebuddy_settings" >/dev/null 2>&1; then
+        echo "[ok] CodeBuddy SessionStart hook installed"
+    else
+        echo "[--] CodeBuddy SessionStart hook not installed"
+    fi
+    if jq -e '.hooks.SessionEnd[]?.hooks[]? | select((.command // "") | contains("codebuddy-session-cleanup"))' "$codebuddy_settings" >/dev/null 2>&1; then
+        echo "[ok] CodeBuddy SessionEnd hook installed"
+    else
+        echo "[--] CodeBuddy SessionEnd hook not installed"
     fi
 
     # Cursor Agent hooks
@@ -652,7 +765,7 @@ clean:
         tool=$(jq -r '.tool' "$f" 2>/dev/null) || continue
 
         case "$tool" in
-            claude)
+            claude | codebuddy)
                 pid=$(jq -r '.ppid' "$f" 2>/dev/null || echo "")
                 ;;
             # The Cursor hook keys its file by `pid` (see
@@ -702,6 +815,10 @@ test-agy-authenticated resurrect_dir session_id history_text:
 # Run hermetic Grok unit tests (no Docker / no grok binary needed)
 test-grok:
     @"${TEST_BASH:-bash}" "{{repo_dir}}/test/grok-unit-tests.sh"
+
+# Run hermetic CodeBuddy unit tests (no Docker / no codebuddy binary needed)
+test-codebuddy:
+    @"${TEST_BASH:-bash}" "{{repo_dir}}/test/codebuddy-unit-tests.sh"
 
 # Run hermetic Cursor Agent CLI tests (no binary or login required)
 test-cursor:

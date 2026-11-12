@@ -5,7 +5,9 @@
 > in Docker with real CLI binaries (Claude/Copilot/OpenCode/Codex/Pi/Oh My Pi)
 > (400+ automated tests + full save/kill/restore lifecycle smoke test).
 > Cursor and Grok are supported with hermetic unit tests but have no
-> authenticated Docker integration test.
+> authenticated Docker integration test. CodeBuddy Code support (this fork) has
+> hermetic unit tests plus a manual, authenticated save/kill/restore run against
+> CodeBuddy 2.157 on macOS; it is not part of CI.
 > **Limited real-world usage** so far — expect
 > rough edges. Contributions and bug reports welcome.
 
@@ -15,6 +17,7 @@ Persist and restore AI coding assistant sessions across tmux restarts and reboot
 
 When your computer shuts down, tmux sessions are lost -- including any running
 [Claude Code](https://github.com/anthropics/claude-code),
+[CodeBuddy Code](https://www.codebuddy.ai/docs/cli),
 [Cursor Agent CLI](https://cursor.com/docs/cli/overview),
 [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/use-copilot-agents/use-copilot-cli),
 [OpenCode](https://github.com/opencode-ai/opencode),
@@ -57,14 +60,15 @@ RESTORE (on tmux start or manual prefix+Ctrl-r)
 
 Detection is done via direct process inspection: the save script takes a
 single `ps` snapshot of all processes, finds children of each tmux pane shell,
-and matches known assistant binary names (`claude`, `agent`/`cursor-agent`,
-`copilot`, `opencode`, `codex`, `pi`, `omp`, `grok`, `agy`).
+and matches known assistant binary names (`claude`, `codebuddy`/`cbc`,
+`agent`/`cursor-agent`, `copilot`, `opencode`, `codex`, `pi`, `omp`, `grok`, `agy`).
 
 Session ID extraction uses tool-native mechanisms (infrastructure plumbing):
 
 | Tool | Primary method | Fallback 1 | Fallback 2 | Notes |
 |------|---------------|------------|------------|-------|
 | **Claude Code** | `SessionStart` hook state file (keyed by Claude PID) | `--resume` / `--session-id` in process args | Newest non-empty cwd-scoped transcript under `~/.claude/projects/` | Transcript lookup excludes IDs reserved by PID-specific state/argv and already emitted for another pane, but two unresolved Claude instances in one cwd remain ambiguous and an abandoned session can be selected |
+| **CodeBuddy Code** | `SessionStart` hook state file (keyed by CodeBuddy PID) | PID-keyed registry `$CODEBUDDY_CONFIG_DIR/sessions/<pid>.json` (default `~/.codebuddy`) | `--resume` / `-r` / `--session-id` in process args | The hook follows `/clear` and in-TUI `/resume`; CodeBuddy's own registry is synced once per process and lags behind them, so it is only a fallback (it covers sessions started before the hook was installed). Several instances in one cwd never collide |
 | **Cursor Agent CLI** | `sessionStart` hook state file (keyed by Cursor PID) | `--resume` in process args | - | Supports both the current `agent` and compatibility `cursor-agent` executable names; desktop Cursor hook events are ignored |
 | **GitHub Copilot CLI** | `$COPILOT_HOME/session-state/<uuid>/inuse.<pid>.lock` written by the live session | `--session-id` / `--resume` in process args | - | Plain glob keyed on the native PID — no `/proc`, no `lsof`, so it behaves identically on Linux, WSL and macOS |
 | **OpenCode** | `-s` / `--session` in process args | Plugin state file | SQLite DB query (`$XDG_DATA_HOME/opencode/opencode.db`, default `~/.local/share`) | Go binary overwrites process title; DB fallback matches most recent session by cwd |
@@ -154,6 +158,7 @@ and automatically set up:
 
 - tmux-resurrect + tmux-continuum settings
 - Claude Code hooks in `~/.claude/settings.json`
+- CodeBuddy Code hooks in `~/.codebuddy/settings.json` (or `$CODEBUDDY_CONFIG_DIR`), only when CodeBuddy's config directory or binary exists
 - Cursor Agent CLI hooks in `~/.cursor/hooks.json`
 - Copilot support via its per-session `inuse.<pid>.lock` file (no hook/plugin required)
 - OpenCode **v1** session-tracker plugin in `~/.config/opencode/plugins/`
@@ -166,12 +171,13 @@ installer, put its option before TPM's `run` line in `~/.tmux.conf`:
 
 ```tmux
 set -g @assistant-resurrect-claude 'off'
+set -g @assistant-resurrect-codebuddy 'off'
 set -g @assistant-resurrect-cursor 'off'
 set -g @assistant-resurrect-opencode 'off'
 ```
 
 Set only the options for assistants you want to disable. Reload your tmux
-configuration to apply them. Claude/Cursor opt-outs remove our current and
+configuration to apply them. Claude/CodeBuddy/Cursor opt-outs remove our current and
 stale hook commands while preserving unrelated hooks, settings, dotfile
 symlinks and target modes. The OpenCode installer removes its own
 `session-tracker.js` symlink (including stale checkout paths) and leaves regular
@@ -193,13 +199,34 @@ After installing v1 or correcting tmux's `PATH`, reload the configuration to
 install its tracker. Restart OpenCode after removing a previously loaded plugin
 to clear its diagnostics.
 
+### Configuration backups
+
+Every time the plugin rewrites a config file it does not own -- Claude's
+`settings.json`, CodeBuddy's `settings.json`, Cursor's `hooks.json`, and
+`~/.tmux.conf` for `just configure-tmux` / `just unconfigure-tmux` -- it first
+copies the current contents to
+`~/.local/state/tmux-assistant-resurrect/backups/` (or
+`$TMUX_ASSISTANT_RESURRECT_DIR/backups/`). Notes:
+
+- Taken only when the file is about to change; a no-op reinstall adds nothing,
+  and a run that publishes twice (Claude's two hook events) keeps one backup of
+  the state you had before the run.
+- Files are named after the full path, e.g.
+  `Users_me_.claude_settings.json.000003.20261105T103935Z.bak`, and are always
+  `0600`, because these configs can hold credentials. They are kept outside the
+  config's own directory so that a dotfiles repository never picks them up.
+- The 10 most recent backups per file are kept, plus the oldest one, which is the
+  file as it was before the plugin first changed it.
+- If a backup cannot be written, the config is left unchanged and a message is
+  printed. Restore one with `cp <backup> <path>`.
+
 ## Uninstallation
 
 **TPM users**: Remove the `@plugin 'timvw/tmux-assistant-resurrect'` line from
 `~/.tmux.conf`, then press `prefix + alt + u` inside tmux.
 
 **`just install` users**: Run `just uninstall` from the plugin directory — this
-removes the Claude and Cursor hooks, the OpenCode plugin symlink, and the managed
+removes the Claude, CodeBuddy and Cursor hooks, the OpenCode plugin symlink, and the managed
 block from `~/.tmux.conf`.
 
 ## Usage
@@ -485,6 +512,7 @@ cat "$RESURRECT_DIR/assistant-save.log"
 |---------|-------|
 | Save finds 0 sessions | Run `ps -eo pid= -o ppid= -o args= \| grep -E 'claude\|copilot\|opencode\|codex\|pi\|omp\|grok'` to verify assistants are running |
 | Session ID missing for Claude | Verify the hook is installed: `jq '.hooks.SessionStart' ~/.claude/settings.json` |
+| Session ID missing for CodeBuddy | Verify the hook is installed: `jq '.hooks.SessionStart' ~/.codebuddy/settings.json`, then restart CodeBuddy (hooks are read at startup). Check `ls ~/.local/state/tmux-assistant-resurrect/codebuddy-*.json`. A brand-new session that has not been trusted yet (the "Do you trust the files in this folder?" prompt) has fired no hook. If you set `CODEBUDDY_CONFIG_DIR`, set it for tmux too (`tmux set-environment -g CODEBUDDY_CONFIG_DIR ...`) so the installer and the macOS save hook see it |
 | Session ID missing, hook *is* installed | Check `assistant-save.log` — a `no session ID available` line names the state file it looked for. If that directory is empty but `ls ~/.local/state/tmux-assistant-resurrect` elsewhere is not, the two sides disagree on the path; see **State directory** below |
 | Session ID missing for Copilot | Check `ls ~/.copilot/session-state/*/inuse.*.lock` — the number in the filename must be the native Copilot PID from `ps`. If you set `COPILOT_HOME`, the save hook must see it too (tmux hooks do not inherit your shell profile; use `tmux set-environment -g COPILOT_HOME ...`) |
 | Session ID missing for OpenCode | Launch with `-s <id>`, or verify the plugin: `ls ~/.config/opencode/plugins/session-tracker.js`. The DB fallback follows `XDG_DATA_HOME` (default `~/.local/share`); on macOS set it for tmux too (`tmux set-environment -g XDG_DATA_HOME ...`) |

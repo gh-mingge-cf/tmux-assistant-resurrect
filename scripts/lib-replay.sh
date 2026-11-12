@@ -6,7 +6,7 @@
 # tests and callers may deliberately change DROP_FLAGS/DROP_ENV between calls.
 replay_load_tool_policy() {
 	local tool="$1" loaded="_REPLAY_POLICY_LOADED_$1" flags env_names
-	case "$tool" in claude | cursor | copilot | opencode | codex | pi | omp | grok | agy) ;; *) return 0 ;; esac
+	case "$tool" in claude | codebuddy | cursor | copilot | opencode | codex | pi | omp | grok | agy) ;; *) return 0 ;; esac
 	[ -z "${!loaded:-}" ] || return 0
 	flags=$(tmux show-option -gqv "@assistant-resurrect-${tool}-drop-flags" 2>/dev/null || true)
 	env_names=$(tmux show-option -gqv "@assistant-resurrect-${tool}-drop-env" 2>/dev/null || true)
@@ -65,6 +65,7 @@ _discover_replay_aliases() {
 	case "$tool" in
 	opencode | codex) fallback='-m=--model' ;;
 	claude) fallback='--allowed-tools=--allowedTools --disallowed-tools=--disallowedTools' ;;
+	codebuddy) fallback='-y=--dangerously-skip-permissions -w=--worktree' ;;
 	pi) fallback='-t=--tools' ;;
 	esac
 	result=$(_tool_help "$tool" | awk '
@@ -102,6 +103,7 @@ _discover_replay_optional_flags() {
 	fi
 	case "$tool" in
 	claude) fallback='--debug -d --remote-control --prompt-suggestions --worktree -w --cloud --teleport' ;;
+	codebuddy) fallback='--debug -d --remote-control' ;;
 	copilot) fallback='--share' ;;
 	esac
 	result=$(_tool_help "$tool" | awk '
@@ -318,6 +320,10 @@ _tool_help() {
 			help_binary=""
 		fi
 	fi
+	# Not probed at all: `codebuddy --help` boots the whole app (about 1.5s on
+	# 2.157), writes into its config directory and refreshes remote config, which
+	# is not acceptable on a timer. Its option tables are pinned instead.
+	[ "$tool" != "codebuddy" ] || help_binary=""
 	if [ -n "$probe_env" ]; then
 		# shellcheck disable=SC2086  # deliberate split into env KEY=VAL args
 		[ -z "$help_binary" ] || out=$(env $probe_env "$help_binary" --help 2>/dev/null) || out=""
@@ -344,6 +350,9 @@ _tool_help() {
 # filename ("Append system prompt file not found: --model"). Pinning them here
 # is load-bearing on the normal path, not just the degraded one.
 OPTION_VALUE_FLAGS_FALLBACK_claude="--add-dir --advisor --agent --agents --allowedTools --allowed-tools --append-system-prompt --append-system-prompt-file --autocompact --betas --cloud -d --debug --debug-file --disallowedTools --disallowed-tools --effort --environment --fallback-model --file --input-format --json-schema --max-budget-usd --mcp-config --model -n --name --output-format --permission-mode --plugin-dir --plugin-url --prompt-suggestions --remote-control --remote-control-session-name-prefix --setting-sources --settings --system-prompt --system-prompt-file --teleport --tools -w --worktree"
+# Required-value options from `codebuddy --help` (2.157). Options stripped by
+# SESSION_FLAGS_FALLBACK_codebuddy are gone before this table is consulted.
+OPTION_VALUE_FLAGS_FALLBACK_codebuddy="--add-dir --agent --agents --allowedTools --append-system-prompt --autocompact --channels --dangerously-load-development-channels --effort --fallback-model --image-to-image-model --mcp-config --model --permission-mode --permission-mode-before-plan --plugin-dir --prompt-vars-file --subagent-permission-mode --system-prompt --system-prompt-file --text-to-image-model"
 OPTION_VALUE_FLAGS_FALLBACK_copilot="--add-dir --add-github-mcp-tool --add-github-mcp-toolset --additional-mcp-config --agent --allow-tool --allow-url --attachment --available-tools --bash-env -C --context --deny-tool --deny-url --disable-mcp-server --effort --reasoning-effort --excluded-tools --extension-sdk-path --log-dir --log-level --max-ai-credits --max-autopilot-continues --mode --model --mouse --output-format --plugin-dir --secret-env-vars --share --stream"
 OPTION_VALUE_FLAGS_FALLBACK_opencode="--log-level --port --hostname --mdns-domain --cors -m --model --prompt --agent --replay-limit"
 OPTION_VALUE_FLAGS_FALLBACK_codex="-c --config --enable --disable --remote --remote-auth-token-env -i --image -m --model --local-provider -p --profile -s --sandbox -C --cd --add-dir -a --ask-for-approval"

@@ -166,7 +166,7 @@ while read -r entry; do
 	pane=$(printf '%s\n' "$entry" | jq -r '.pane')
 	tool=$(printf '%s\n' "$entry" | jq -r '.tool')
 	case "$tool" in
-	claude | cursor | copilot | opencode | codex | pi | omp | grok | agy) ;;
+	claude | codebuddy | cursor | copilot | opencode | codex | pi | omp | grok | agy) ;;
 	*) log "unknown tool $tool in $pane, skipping"; continue ;;
 	esac
 	replay_load_tool_policy "$tool"
@@ -376,6 +376,9 @@ while read -r entry; do
 		else
 			resume_cmd="command claude --resume ${safe_sid}"
 		fi
+		;;
+	codebuddy)
+		resume_cmd="command codebuddy${safe_cli_args} --resume ${safe_sid}"
 		;;
 	cursor)
 		# Replay the executable actually observed at save time. Older sidecars

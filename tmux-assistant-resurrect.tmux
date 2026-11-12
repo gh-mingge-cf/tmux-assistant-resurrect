@@ -7,6 +7,7 @@
 # 2. Post-save/restore hooks for assistant session tracking
 # 3. Claude Code hooks in ~/.claude/settings.json
 # 4. Cursor Agent CLI hooks in ~/.cursor/hooks.json
+#    CodeBuddy Code hooks in ~/.codebuddy/settings.json
 # 5. OpenCode session-tracker plugin in ~/.config/opencode/plugins/
 # 6. GitHub Copilot CLI support via its open session database (no hook required)
 # 7. Pi and Oh My Pi support via local session-file lookup (no hook required)
@@ -93,7 +94,7 @@ remove_assistant_json_hooks() {
         def owned: (.command // "") | (. == $track or . == $cleanup or (if type == "string" then
             test("^bash (\"\\$HOME\")?(\u0027/[^\u0027]*/" + $tool + "-session-(track|cleanup)\\.sh\u0027|\"/[^\"\\n]*/" + $tool + "-session-(track|cleanup)\\.sh\")$")
         else false end));
-        [.hooks | if $tool == "claude" then
+        [.hooks | if $tool != "cursor" then
             .SessionStart[]?.hooks[]?, .SessionEnd[]?.hooks[]?
         else .sessionStart[]?, .sessionEnd[]? end | select(owned)] | length
     ' "$settings" 2>/dev/null) || {
@@ -125,11 +126,11 @@ remove_assistant_json_hooks() {
         def owned: (.command // "") | (. == $track or . == $cleanup or (if type == "string" then
             test("^bash (\"\\$HOME\")?(\u0027/[^\u0027]*/" + $tool + "-session-(track|cleanup)\\.sh\u0027|\"/[^\"\\n]*/" + $tool + "-session-(track|cleanup)\\.sh\")$")
         else false end));
-        (if $tool == "claude" then ["SessionStart", "SessionEnd"] else ["sessionStart", "sessionEnd"] end) as $events |
+        (if $tool != "cursor" then ["SessionStart", "SessionEnd"] else ["sessionStart", "sessionEnd"] end) as $events |
         reduce $events[] as $event (. ;
             if .hooks[$event] then
                 .hooks[$event] |= map(
-                    if $tool == "claude" then
+                    if $tool != "cursor" then
                         # Leave malformed/unrelated groups alone. Only a group
                         # containing one of our hooks needs to be rewritten.
                         if any(.hooks[]?; owned) then
@@ -140,7 +141,7 @@ remove_assistant_json_hooks() {
                 )
             else . end
         )
-    ' "$target" > "$tmp" && chmod "$target_mode" "$tmp" && mv -f "$tmp" "$target"; then
+    ' "$target" > "$tmp" && chmod "$target_mode" "$tmp" && backup_config_file "$settings" "$target" && mv -f "$tmp" "$target"; then
         return
     fi
     rm -f "$tmp"
@@ -180,6 +181,7 @@ install_claude_hooks() {
             echo "tmux-assistant-resurrect: cannot create $settings" >&2
             return
         }
+        config_backup_mark_created "$settings"
     fi
 
     # settings.json is commonly a symlink into a dotfiles repo, and the comment
@@ -230,7 +232,7 @@ install_claude_hooks() {
                 "hooks": [{"type": "command", "command": $cmd}]
             }]
         ' "$settings" > "$tmp"; then
-            if ! chmod "$target_mode" "$tmp" || ! mv -f "$tmp" "$target"; then
+            if ! chmod "$target_mode" "$tmp" || ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
                 rm -f "$tmp"
                 echo "tmux-assistant-resurrect: cannot replace $settings" >&2
                 return
@@ -264,7 +266,7 @@ install_claude_hooks() {
                 "hooks": [{"type": "command", "command": $cmd}]
             }]
         ' "$settings" > "$tmp"; then
-            if ! chmod "$target_mode" "$tmp" || ! mv -f "$tmp" "$target"; then
+            if ! chmod "$target_mode" "$tmp" || ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
                 rm -f "$tmp"
                 echo "tmux-assistant-resurrect: cannot replace $settings" >&2
                 return
@@ -272,6 +274,93 @@ install_claude_hooks() {
         else
             rm -f "$tmp"
             echo "tmux-assistant-resurrect: $settings is not valid Claude settings JSON" >&2
+            return
+        fi
+    fi
+}
+
+# --- CodeBuddy Code hooks ---
+
+# CodeBuddy reads Claude-shaped hook groups. Unlike Claude's installer this
+# publishes both events in one pass, and does nothing for a user who has neither
+# CodeBuddy's config directory nor its binary.
+install_codebuddy_hooks() {
+    local config_dir="${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}"
+    local settings="$config_dir/settings.json"
+    local track_cmd cleanup_cmd
+
+    if [ "$(tmux show-option -gqv @assistant-resurrect-codebuddy)" = 'off' ]; then
+        remove_assistant_json_hooks codebuddy "$settings"
+        return
+    fi
+
+    command -v jq >/dev/null 2>&1 || return
+    if [ ! -d "$config_dir" ] && ! command -v codebuddy >/dev/null 2>&1; then
+        return
+    fi
+
+    track_cmd=$(hook_command "${CURRENT_DIR}/hooks/codebuddy-session-track.sh")
+    cleanup_cmd=$(hook_command "${CURRENT_DIR}/hooks/codebuddy-session-cleanup.sh")
+
+    if [ ! -f "$settings" ]; then
+        (umask 077 && mkdir -p "$config_dir" && printf '{}\n' > "$settings") || {
+            echo "tmux-assistant-resurrect: cannot create $settings" >&2
+            return
+        }
+        config_backup_mark_created "$settings"
+    fi
+
+    local has_current_track has_stale_track has_current_cleanup has_stale_cleanup
+    has_current_track=$(jq --arg cmd "$track_cmd" '[.hooks.SessionStart[]?.hooks[]? | select((.command // "") == $cmd)] | length' "$settings" 2>/dev/null || echo 0)
+    has_stale_track=$(jq --arg cmd "$track_cmd" '[.hooks.SessionStart[]?.hooks[]? | select(((.command // "") | contains("codebuddy-session-track")) and ((.command // "") != $cmd))] | length' "$settings" 2>/dev/null || echo 0)
+    has_current_cleanup=$(jq --arg cmd "$cleanup_cmd" '[.hooks.SessionEnd[]?.hooks[]? | select((.command // "") == $cmd)] | length' "$settings" 2>/dev/null || echo 0)
+    has_stale_cleanup=$(jq --arg cmd "$cleanup_cmd" '[.hooks.SessionEnd[]?.hooks[]? | select(((.command // "") | contains("codebuddy-session-cleanup")) and ((.command // "") != $cmd))] | length' "$settings" 2>/dev/null || echo 0)
+
+    if [ "$has_current_track" = "0" ] || [ "$has_stale_track" != "0" ] || \
+       [ "$has_current_cleanup" = "0" ] || [ "$has_stale_cleanup" != "0" ]; then
+        local target="" target_mode="" tmp resolve_rc
+        resolve_rc=0
+        target=$(resolve_symlink_target "$settings") || resolve_rc=$?
+        case "$resolve_rc" in
+            1)
+                echo "tmux-assistant-resurrect: cannot read symlink chain at $settings; left unchanged" >&2
+                return
+                ;;
+            2)
+                echo "tmux-assistant-resurrect: refusing deep or cyclic symlink chain at $settings" >&2
+                return
+                ;;
+        esac
+        target_mode=$(file_mode_of "$target") || {
+            echo "tmux-assistant-resurrect: cannot read mode for $settings; left unchanged" >&2
+            return
+        }
+        tmp=$(mktemp "${target}.tmp.XXXXXX") || {
+            echo "tmux-assistant-resurrect: cannot prepare update for $settings; left unchanged" >&2
+            return
+        }
+        if jq --arg track "$track_cmd" --arg cleanup "$cleanup_cmd" '
+            def replace_hook($event; $name; $cmd):
+                .hooks[$event] //= [] |
+                .hooks[$event] |= map(
+                    if (.hooks | type) == "array" then
+                        .hooks |= map(select((.command // "") | contains($name) | not)) |
+                        select(.hooks | length > 0)
+                    else . end
+                ) |
+                .hooks[$event] += [{"matcher": "", "hooks": [{"type": "command", "command": $cmd}]}];
+            .hooks //= {} |
+            replace_hook("SessionStart"; "codebuddy-session-track"; $track) |
+            replace_hook("SessionEnd"; "codebuddy-session-cleanup"; $cleanup)
+        ' "$settings" > "$tmp"; then
+            if ! chmod "$target_mode" "$tmp" || ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
+                rm -f "$tmp"
+                echo "tmux-assistant-resurrect: cannot update $settings; left unchanged" >&2
+                return
+            fi
+        else
+            rm -f "$tmp"
+            echo "tmux-assistant-resurrect: $settings is not valid CodeBuddy settings JSON" >&2
             return
         fi
     fi
@@ -298,6 +387,7 @@ install_cursor_hooks() {
             echo "tmux-assistant-resurrect: cannot create $settings" >&2
             return
         }
+        config_backup_mark_created "$settings"
     fi
 
     local has_current_track has_stale_track has_current_cleanup has_stale_cleanup
@@ -351,7 +441,7 @@ install_cursor_hooks() {
             # are intentionally not retained because atomic replacement requires
             # a new inode. The resolved target directory must be writable; a
             # target in a read-only dotfile store is safely left unchanged.
-            if ! mv -f "$tmp" "$target"; then
+            if ! backup_config_file "$settings" "$target" || ! mv -f "$tmp" "$target"; then
                 rm -f "$tmp"
                 echo "tmux-assistant-resurrect: cannot update $settings; left unchanged" >&2
                 return
@@ -440,5 +530,6 @@ install_opencode_plugin() {
 # --- Run assistant hook installation ---
 
 install_claude_hooks
+install_codebuddy_hooks
 install_cursor_hooks
 install_opencode_plugin

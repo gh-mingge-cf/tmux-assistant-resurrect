@@ -17,6 +17,8 @@
 # Match the executable token (or a script passed directly to a known runtime),
 # standalone or with arguments. Handles: /path/to/claude, claude,
 # node /path/to/copilot, bash /path/to/opencode, etc.
+# CodeBuddy Code runs as `node /path/to/codebuddy` (or its `codebuddy-code` and
+# `cbc` aliases); all map to the canonical tool name `codebuddy`.
 # Cursor's current executable is named `agent`; the legacy `cursor-agent`
 # symlink remains part of Cursor's installer. Both map to the canonical tool
 # name `cursor` in the sidecar.
@@ -56,6 +58,10 @@ detect_tool() {
 		tool="cursor"
 		shift
 		;;
+	codebuddy | codebuddy-code)
+		tool="codebuddy"
+		shift
+		;;
 	agent)
 		# `agent` is too generic to accept by name alone. Cursor's current
 		# launcher exposes this stable runtime prefix in the process argv.
@@ -69,6 +75,9 @@ detect_tool() {
 		case "${2##*/}" in
 		claude | copilot | opencode | codex | pi | omp | grok | agy) tool="${2##*/}" ;;
 		cursor-agent) tool="cursor" ;;
+		# `cbc` is CodeBuddy's short alias. Accepted only as a script under a
+		# runtime: as a bare binary the name also belongs to the COIN-OR solver.
+		codebuddy | codebuddy-code | cbc) tool="codebuddy" ;;
 		agent)
 			[ "${3:-}" = "--use-system-ca" ] || return 0
 			case "${4:-}" in */index.js) tool="cursor" ;; *) return 0 ;; esac

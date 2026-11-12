@@ -199,7 +199,7 @@ migrate_legacy_state_files() {
 # `kill -0 0` signals the caller's own process group and always succeeds.
 reap_stale_state_files() {
 	local reaped=0 f base pid stale
-	for f in "$STATE_DIR"/claude-*.json "$STATE_DIR"/cursor-*.json "$STATE_DIR"/opencode-*.json; do
+	for f in "$STATE_DIR"/claude-*.json "$STATE_DIR"/codebuddy-*.json "$STATE_DIR"/cursor-*.json "$STATE_DIR"/opencode-*.json; do
 		[ -f "$f" ] || continue
 		base=$(basename "$f")
 		pid="${base#*-}"
@@ -245,6 +245,7 @@ missing_session_hint() {
 	local tool="$1" pid="$2" state_file=""
 	case "$tool" in
 	claude) state_file="$STATE_DIR/claude-${pid}.json" ;;
+	codebuddy) state_file="$STATE_DIR/codebuddy-${pid}.json" ;;
 	cursor) state_file="$STATE_DIR/cursor-${pid}.json" ;;
 	opencode) state_file="$STATE_DIR/opencode-${pid}.json" ;;
 	*)
@@ -340,6 +341,58 @@ get_claude_session() {
 			return
 		fi
 	fi
+}
+
+# CodeBuddy's state root: CODEBUDDY_CONFIG_DIR replaces the whole ~/.codebuddy
+# path. Same resolution order as codex_home().
+codebuddy_home() {
+	local pid="${1:-}" root=""
+	root=$(_process_env_var "$pid" CODEBUDDY_CONFIG_DIR)
+	[ -n "$root" ] || root="${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}"
+	printf '%s\n' "$root"
+}
+
+get_codebuddy_session() {
+	local codebuddy_pid="$1"
+	local args="$2"
+	local sid=""
+
+	# Method 1 (primary): SessionStart hook state file. The only source that
+	# follows /clear and an in-TUI /resume, both of which change the conversation
+	# without changing the process.
+	local state_file="$STATE_DIR/codebuddy-${codebuddy_pid}.json"
+	if [ -f "$state_file" ]; then
+		sid=$(jq -r '.session_id // empty' "$state_file" 2>/dev/null || true)
+		if [ -n "$sid" ]; then
+			printf '%s\n' "$sid"
+			return 0
+		fi
+	fi
+
+	# Method 2: CodeBuddy's own PID-keyed registry. It still separates panes
+	# sharing a cwd, and covers sessions started before the hook was installed,
+	# but it is synced once per process and so can lag behind a /clear. Until
+	# that sync, and for --serve, sessionId is a placeholder such as
+	# `interactive-<pid>` that --resume cannot use.
+	local registry
+	registry="$(codebuddy_home "$codebuddy_pid")/sessions/${codebuddy_pid}.json"
+	if [ -f "$registry" ]; then
+		sid=$(jq -r '
+			select((.kind // "interactive") == "interactive")
+			| .sessionId // empty
+			| select(test("^(interactive|prewarm|daemon|manual)-") | not)
+		' "$registry" 2>/dev/null || true)
+		if [ -n "$sid" ]; then
+			printf '%s\n' "$sid"
+			return 0
+		fi
+	fi
+
+	# Method 3: explicit selector in argv, for the moment right after a restore.
+	# Comes last because --fork-session makes it name the parent conversation.
+	sid=$(_arg_value "$args" --resume -r --session-id)
+	[ -n "$sid" ] && printf '%s\n' "$sid"
+	return 0
 }
 
 get_cursor_session() {
@@ -2163,6 +2216,9 @@ SESSION_FLAG_PATTERN_pi='^--(session|resume|continue|fork)$'
 SESSION_FLAG_PATTERN_omp='^--(session|resume|continue|fork)$'
 SESSION_FLAG_PATTERN_agy='^--(conversation|continue|new-project)$'
 SESSION_FLAG_PATTERN_grok='^--(resume|continue|session-id|fork-session)$'
+# Never matched in practice (CodeBuddy's --help is not probed, see _tool_help),
+# but extract_cli_args only walks the flag list when a pattern is set.
+SESSION_FLAG_PATTERN_codebuddy='^--(resume|continue|session-id|fork-session)$'
 SESSION_FLAG_PATTERN_cursor='^--(resume|continue|new-session-id)$'
 # codex uses subcommands (resume, fork), not --flags — handled separately.
 SESSION_SUBCMD_PATTERN_codex='resume|fork'
@@ -2203,6 +2259,47 @@ SESSION_FLAGS_FALLBACK_grok="--continue -c
 --fork-session
 --resume -r
 --session-id -s"
+# Beyond session selectors, this drops what must not run again on restore:
+# one-shot and server modes (a resumed pane must be an interactive TUI),
+# sandbox and worktree creation (the saved cwd already is the worktree, and
+# --worktree would make a new one), and --header, whose values are commonly
+# credentials that is_credential_flag() does not recognize by name.
+SESSION_FLAGS_FALLBACK_codebuddy="--acp
+--acp-transport
+--auth
+--background
+--base-path
+--bg
+--brief
+--continue -c
+--exec
+--fork-session
+--header -H
+--host
+--include-partial-messages
+--input-format
+--json-schema
+--max-turns
+--name
+--no-session-persistence
+--open
+--output-format
+--port
+--print -p
+--replay-user-messages
+--resume -r
+--sandbox
+--sandbox-id
+--sandbox-kill
+--sandbox-new
+--sandbox-upload-dir
+--serve
+--session-id
+--teleport
+--tmux
+--tmux-classic
+--worktree -w
+--worktree-branch"
 SESSION_FLAGS_FALLBACK_cursor="--continue
 --new-session-id
 --resume"
@@ -2224,6 +2321,7 @@ _warm_cli_arg_helpers() {
 }
 
 SESSION_EXTRA_WARM_claude=_warm_cli_arg_helpers
+SESSION_EXTRA_WARM_codebuddy=_warm_cli_arg_helpers
 SESSION_EXTRA_WARM_copilot=_warm_cli_arg_helpers
 SESSION_EXTRA_WARM_opencode=_warm_cli_arg_helpers
 SESSION_EXTRA_WARM_codex=_warm_cli_arg_helpers
@@ -2308,6 +2406,16 @@ extract_cli_args() {
 		args="${args# }"
 		;;
 	esac
+
+	# The generic strip above only knows the canonical name.
+	if [ "$tool" = "codebuddy" ]; then
+		case "$first_arg" in
+		*/cbc | */codebuddy-code)
+			args="${args#"$first_arg"}"
+			args="${args# }"
+			;;
+		esac
+	fi
 
 	# Current Cursor launchers insert Node's `--use-system-ca` plus the packaged
 	# index.js before the user's argv. They are implementation details, not
@@ -2399,6 +2507,16 @@ extract_cli_args() {
 	# before replay, and let each restored process choose a new log file.
 	if [ "$tool" = "agy" ]; then
 		args=$(python3 "$PY_DIR/agy_session.py" --replay "$pid" "$raw_args" "$(_discover_option_value_flags agy)")
+	fi
+
+	# Same rule as Claude and Copilot: a restriction that cannot be reproduced
+	# exactly must not survive partially next to a grant such as -y. ps flattens
+	# `--disallowedTools "Bash(git push)"` beyond recovery, so a resumed session
+	# drops every flag and falls back to CodeBuddy's prompting defaults.
+	if [ "$tool" = "codebuddy" ]; then
+		case " $args " in
+		*" --disallowedTools"* | *" --tools"* | *" --settings"* | *" --setting-sources"*) args="" ;;
+		esac
 	fi
 
 	# Strip tool-specific session/resume flags.
@@ -2528,6 +2646,10 @@ resolve_pane_candidates() {
 				# ambiguous cwd lookup only during resolver pass 2.
 				[ -z "$session_id" ] && session_id=$(get_claude_session "$cand_pid" "$cand_args" "$pane_cwd" "$allow_deferred_fallback" || true)
 				;;
+			codebuddy)
+				session_id="$cached_sid"
+				[ -z "$session_id" ] && session_id=$(get_codebuddy_session "$cand_pid" "$cand_args" || true)
+				;;
 			cursor)
 				session_id="$cached_sid"
 				[ -z "$session_id" ] && session_id=$(get_cursor_session "$cand_pid" "$cand_args" || true)
@@ -2559,6 +2681,7 @@ resolve_pane_candidates() {
 				# If cache wasn't available, fall back to direct state-file enrichment.
 				case "$cand_tool" in
 				claude) state_file="$STATE_DIR/claude-${cand_pid}.json" ;;
+				codebuddy) state_file="$STATE_DIR/codebuddy-${cand_pid}.json" ;;
 				cursor) state_file="$STATE_DIR/cursor-${cand_pid}.json" ;;
 				opencode) state_file="$STATE_DIR/opencode-${cand_pid}.json" ;;
 				esac
@@ -2865,7 +2988,7 @@ main() {
 	# has valid JSON input — /dev/null has no content and causes a parse error.
 	if echo '{}' | jq 'input_filename' >/dev/null 2>&1; then
 		local state_files=()
-		for _f in "$STATE_DIR"/claude-*.json "$STATE_DIR"/cursor-*.json "$STATE_DIR"/opencode-*.json; do
+		for _f in "$STATE_DIR"/claude-*.json "$STATE_DIR"/codebuddy-*.json "$STATE_DIR"/cursor-*.json "$STATE_DIR"/opencode-*.json; do
 			[ -f "$_f" ] && state_files+=("$_f")
 		done
 		if [ ${#state_files[@]} -gt 0 ]; then
@@ -3075,6 +3198,7 @@ emit_session() {
 	local session_id="" copilot_state_dir=""
 	case "$tool" in
 	claude) session_id=$(get_claude_session "$cpid" "$cargs" "$cwd" || true) ;;
+	codebuddy) session_id=$(get_codebuddy_session "$cpid" "$cargs" || true) ;;
 	cursor) session_id=$(get_cursor_session "$cpid" "$cargs" || true) ;;
 	copilot)
 		copilot_state_dir=$(copilot_session_state_dir "$cargs" "$cpid")
@@ -3103,6 +3227,7 @@ emit_session() {
 		local state_file="" model="" env_json="null"
 		case "$tool" in
 		claude) state_file="$STATE_DIR/claude-${cpid}.json" ;;
+		codebuddy) state_file="$STATE_DIR/codebuddy-${cpid}.json" ;;
 		cursor) state_file="$STATE_DIR/cursor-${cpid}.json" ;;
 		opencode) state_file="$STATE_DIR/opencode-${cpid}.json" ;;
 		esac

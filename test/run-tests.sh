@@ -475,6 +475,22 @@ else
 	fail "Grok focused unit suite"
 fi
 
+# --- Focused CodeBuddy session tests ---
+
+suite "codebuddy_unit"
+echo ""
+echo "=== Focused CodeBuddy session tests ==="
+echo ""
+
+codebuddy_unit_output=""
+if codebuddy_unit_output=$("${TEST_BASH:-bash}" "$REPO_DIR/test/codebuddy-unit-tests.sh" 2>&1); then
+	echo "$codebuddy_unit_output"
+	pass "CodeBuddy focused unit suite"
+else
+	echo "$codebuddy_unit_output"
+	fail "CodeBuddy focused unit suite"
+fi
+
 # --- Shared replay policy (drop-flags / drop-env) tests ---
 
 suite "replay_policy_unit"
