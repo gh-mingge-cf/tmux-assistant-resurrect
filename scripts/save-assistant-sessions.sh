@@ -352,10 +352,61 @@ codebuddy_home() {
 	printf '%s\n' "$root"
 }
 
+# Is this CodeBuddy process an interactive TUI? One-shot (-p), server (--serve,
+# --acp), background (--bg, --exec) processes also register and fire
+# SessionStart, so they have a session ID, but replaying them as an interactive
+# `--resume` would turn a script or a server into a TUI in the pane. Leaving
+# them unresolved hands them to the voucher-gated relaunch path instead.
+#
+# Scans only the options before the first positional (the prompt, whose words
+# may look like flags). Option values are skipped the way commander parses
+# them: a required value (`<x>`) is taken even when it starts with '-', an
+# optional one (`[x]`) only when it does not.
+CODEBUDDY_ARGV_REQUIRED_VALUE_FLAGS="--output-format --input-format --json-schema --worktree-branch --session-id --port --host --base-path --auth --acp-transport --sandbox-id --teleport --max-turns --name --exec --header -H --tools --disallowedTools --settings --setting-sources"
+CODEBUDDY_ARGV_OPTIONAL_VALUE_FLAGS="--resume -r --sandbox --remote-control -d --debug --worktree -w"
+_codebuddy_is_interactive() {
+	local token found=0 expect="" reglob="" required optional cluster_re='^-[cdhvVy]*p[cdhvVy]*$'
+	required=" ${OPTION_VALUE_FLAGS_FALLBACK_codebuddy:-} $CODEBUDDY_ARGV_REQUIRED_VALUE_FLAGS "
+	optional=" $CODEBUDDY_ARGV_OPTIONAL_VALUE_FLAGS "
+	case "$-" in *f*) ;; *) reglob=1 ;; esac
+	set -f
+	# shellcheck disable=SC2086 # deliberate tokenization of flattened ps argv
+	set -- $1
+	[ -z "$reglob" ] || set +f
+	for token in "$@"; do
+		if [ "$found" -eq 0 ]; then
+			case "${token##*/}" in codebuddy | codebuddy-code | cbc) found=1 ;; esac
+			continue
+		fi
+		case "$expect" in
+		required) expect=""; continue ;;
+		optional)
+			expect=""
+			case "$token" in -*) ;; *) continue ;; esac
+			;;
+		esac
+		case "$token" in
+		# --no-session-persistence writes no transcript: there is nothing to
+		# --resume, and the ID would make restore fail in the pane.
+		-p | --print | --serve | --acp | --bg | --background | --teammate-mode | --exec | --exec=* | --no-session-persistence) return 1 ;;
+		--*=*) ;;
+		-*)
+			[[ "$token" =~ $cluster_re ]] && return 1
+			case "$required" in *" $token "*) expect=required ;; esac
+			case "$optional" in *" $token "*) expect=optional ;; esac
+			;;
+		*) return 0 ;;
+		esac
+	done
+	return 0
+}
+
 get_codebuddy_session() {
 	local codebuddy_pid="$1"
 	local args="$2"
 	local sid=""
+
+	_codebuddy_is_interactive "$args" || return 0
 
 	# Method 1 (primary): SessionStart hook state file. The only source that
 	# follows /clear and an in-TUI /resume, both of which change the conversation
@@ -390,7 +441,15 @@ get_codebuddy_session() {
 
 	# Method 3: explicit selector in argv, for the moment right after a restore.
 	# Comes last because --fork-session makes it name the parent conversation.
-	sid=$(_arg_value "$args" --resume -r --session-id)
+	# `-r` also opens a picker with no value, so a following prompt word
+	# (`codebuddy -r fix the bug`) must not be read as an ID: --resume values
+	# have to be UUID-shaped, as the IDs CodeBuddy generates are. --session-id
+	# names a user-chosen ID and is taken as written.
+	sid=$(_arg_value "$args" --resume -r)
+	if [ -n "$sid" ] && ! _copilot_is_uuid "$sid"; then
+		sid=""
+	fi
+	[ -n "$sid" ] || sid=$(_arg_value "$args" --session-id)
 	[ -n "$sid" ] && printf '%s\n' "$sid"
 	return 0
 }

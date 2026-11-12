@@ -92,8 +92,9 @@ file_mode_of() {
 # One writer can publish twice in a run (Claude's two hook events). The memo
 # keeps the backup at the state the user had rather than a half-applied one.
 # Comparing with the newest backup keeps a repeated install from accumulating
-# identical copies. Retention keeps the oldest backup, which is the config as
-# it was before this plugin first touched it, plus the newest ones.
+# identical copies. Retention keeps CONFIG_BACKUP_KEEP files in total: the
+# oldest, which is the config as it was before this plugin first touched it,
+# and the newest CONFIG_BACKUP_KEEP - 1.
 #
 # Names are <path>.<seq>.<UTC stamp>.bak. The zero-padded sequence keeps lexical
 # order chronological even for several backups within one second, which a

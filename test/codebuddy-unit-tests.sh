@@ -36,6 +36,15 @@ source "$REPO_DIR/scripts/save-assistant-sessions.sh" >/dev/null 2>&1
 # shellcheck source=lib-assert.sh
 source "$REPO_DIR/test/lib-assert.sh"
 
+# Permission bits as three octal digits, BSD or GNU stat. Not `stat -f ... ||
+# stat -c ...`: GNU's -f is filesystem status and succeeds with garbage.
+file_mode() {
+	case "$(uname -s)" in
+	Darwin | *BSD) stat -f '%Lp' "$1" ;;
+	*) stat -c '%a' "$1" ;;
+	esac
+}
+
 awk_detect() {
 	printf '%s\n' "$1" | awk -v classify_only=1 -f "$REPO_DIR/scripts/lib-detect.awk"
 }
@@ -51,7 +60,12 @@ for spec in \
 	'bare cbc is not CodeBuddy|| cbc -import model.lp' \
 	'path argument is not CodeBuddy||vim /tmp/codebuddy' \
 	'similar name||codebuddyfoo' \
-	'npm child of CodeBuddy||npm exec mcp-remote https://example/mcp'; do
+	'npm child of CodeBuddy||npm exec mcp-remote https://example/mcp' \
+	'management subcommand||node /opt/homebrew/bin/codebuddy mcp list' \
+	'background-session viewer||node /opt/homebrew/bin/codebuddy logs job' \
+	'swarm teammate pane||node /opt/homebrew/bin/codebuddy --serve --teammate-mode --team-name t --agent-name a' \
+	'--serve alone is still CodeBuddy|codebuddy|node /opt/homebrew/bin/codebuddy --serve' \
+	'prompt mentioning a subcommand|codebuddy|node /opt/homebrew/bin/codebuddy fix mcp config'; do
 	desc="${spec%%|*}"
 	rest="${spec#*|}"
 	want="${rest%%|*}"
@@ -65,10 +79,20 @@ assert_eq "registry: pid 2001" "01a1ab37-ce88-7dbb-a1d8-0167adbf59a8" "$(get_cod
 assert_eq "registry: pid 2002 in the same cwd" "01a1ab38-6554-79da-bea1-fa2d64db25d9" "$(get_codebuddy_session 2002 'node /bin/codebuddy')"
 assert_eq "placeholder id before the registry sync is ignored" "" "$(get_codebuddy_session 2003 'node /bin/codebuddy')"
 assert_eq "non-interactive kinds are ignored" "" "$(get_codebuddy_session 2004 'node /bin/codebuddy')"
-assert_eq "argv fallback: --resume <id>" "sid-arg" "$(get_codebuddy_session 2999 'node /bin/codebuddy --resume sid-arg')"
-assert_eq "argv fallback: -r=<id>" "sid-short" "$(get_codebuddy_session 2999 'node /bin/codebuddy -r=sid-short')"
-assert_eq "argv fallback: --session-id <id>" "sid-new" "$(get_codebuddy_session 2999 'node /bin/codebuddy --session-id sid-new')"
+U1=01a1ab4d-baaa-7cff-969d-bfc20128b970
+assert_eq "argv fallback: --resume <id>" "$U1" "$(get_codebuddy_session 2999 "node /bin/codebuddy --resume $U1")"
+assert_eq "argv fallback: -r=<id>" "$U1" "$(get_codebuddy_session 2999 "node /bin/codebuddy -r=$U1")"
+assert_eq "argv fallback: --session-id <id>" "my-name" "$(get_codebuddy_session 2999 'node /bin/codebuddy --session-id my-name')"
 assert_eq "bare -r opens a picker, not an id" "" "$(get_codebuddy_session 2999 'node /bin/codebuddy -r --model x')"
+assert_eq "-r followed by a prompt is not an id" "" "$(get_codebuddy_session 2999 'node /bin/codebuddy -r fix the bug')"
+for mode in '-p hi' '--print' '-yp hi' '--serve --port 9' '--acp' '--bg --name job' '--no-session-persistence'; do
+	assert_eq "not resumable as a TUI: $mode" "" \
+		"$(get_codebuddy_session 2001 "node /bin/codebuddy --model glm $mode")"
+done
+assert_eq "a flag-like word inside the prompt does not count" "01a1ab37-ce88-7dbb-a1d8-0167adbf59a8" \
+	"$(get_codebuddy_session 2001 'node /bin/codebuddy explain what -p does')"
+assert_eq "a value that looks like a mode does not count" "01a1ab37-ce88-7dbb-a1d8-0167adbf59a8" \
+	"$(get_codebuddy_session 2001 'node /bin/codebuddy --append-system-prompt --print')"
 printf '{"session_id":"sid-after-clear","tool":"codebuddy","ppid":2001}\n' >"$STATE_DIR/codebuddy-2001.json"
 assert_eq "hook state wins over a registry that lags behind /clear" "sid-after-clear" \
 	"$(get_codebuddy_session 2001 'node /bin/codebuddy')"
@@ -164,7 +188,7 @@ assert_eq "state file is tagged codebuddy" "codebuddy" "$(jq -r .tool "$state_fi
 assert_eq "the bulky session object is not copied" "null" "$(jq -c .session "$state_file" 2>/dev/null)"
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) skip "state file is private (no POSIX modes on Windows)" ;;
-*) assert_eq "state file is private" "600" "$( (stat -f '%Lp' "$state_file" || stat -c '%a' "$state_file") 2>/dev/null)" ;;
+*) assert_eq "state file is private" "600" "$(file_mode "$state_file")" ;;
 esac
 run_hooks codebuddy-session-track.sh 'not json'
 assert_eq "malformed payload writes nothing" "1" "$(ls "$STATE_DIR"/codebuddy-*.json 2>/dev/null | wc -l | tr -d ' ')"
@@ -208,11 +232,11 @@ assert_eq "user setting survives" "glm" "$(jq -r .model "$s")"
 assert_eq "user hook survives" "echo mine" "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$s")"
 assert_contains "SessionStart track hook installed" "$(jq -r '.hooks.SessionStart[1].hooks[0].command' "$s")" "codebuddy-session-track.sh"
 assert_contains "SessionEnd cleanup hook installed" "$(jq -r '.hooks.SessionEnd[0].hooks[0].command' "$s")" "codebuddy-session-cleanup.sh"
-assert_eq "file mode preserved" "640" "$( (stat -f '%Lp' "$s" || stat -c '%a' "$s") 2>/dev/null)"
+assert_eq "file mode preserved" "640" "$(file_mode "$s")"
 backups=("$INSTALL_HOME"/state/backups/*codebuddy_settings.json.*.bak)
 assert_eq "one backup taken" "1" "${#backups[@]}"
 assert_eq "backup holds the pre-install content" "$original" "$(cat "${backups[0]}" 2>/dev/null)"
-assert_eq "backup is private" "600" "$( (stat -f '%Lp' "${backups[0]}" || stat -c '%a' "${backups[0]}") 2>/dev/null)"
+assert_eq "backup is private" "600" "$(file_mode "${backups[0]}")"
 before=$(cat "$s")
 install
 assert_eq "re-install is a no-op" "$before" "$(cat "$s")"

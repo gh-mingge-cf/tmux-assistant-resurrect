@@ -490,6 +490,14 @@ process (2.157). `/clear` fires `SessionEnd` then `SessionStart` with the new ID
   into the config directory and refreshes remote config. Its option tables are
   pinned in `SESSION_FLAGS_FALLBACK_codebuddy` and
   `OPTION_VALUE_FLAGS_FALLBACK_codebuddy`; re-check them on CodeBuddy upgrades.
+- One-shot (`-p`), server (`--serve`, `--acp`), background (`--bg`) and
+  `--no-session-persistence` processes get no session entry
+  (`_codebuddy_is_interactive()`), so they fall through to the voucher-gated
+  relaunch path. Management subcommands (`codebuddy mcp ...`) and swarm
+  teammates (`--serve --teammate-mode`, panes CodeBuddy spawns itself) are not
+  detected as CodeBuddy at all. `--resume`/`-r` in argv only counts when its
+  value is UUID-shaped, since a bare `-r` opens a picker and the next word is a
+  prompt. `codebuddy-lowmem` (Node flags before the script) is not detected.
 - Replay drops one-shot/server/background modes, worktree and sandbox creation
   (the saved cwd already is the worktree), and `--header`, whose values are
   often credentials. A restriction flattened by `ps` (`--disallowedTools`,
@@ -507,7 +515,8 @@ treats a failed backup as "leave unchanged". Backups go to
 always 0600, are skipped when identical to the newest backup, and are taken at
 most once per path per run (`_CONFIG_BACKUP_DONE`), so call it directly, not in
 `$()`. A file the installer just created calls `config_backup_mark_created()`.
-Retention keeps the oldest plus the newest `CONFIG_BACKUP_KEEP`; names carry a
+Retention keeps `CONFIG_BACKUP_KEEP` files: the oldest plus the newest
+`CONFIG_BACKUP_KEEP - 1`; names carry a
 zero-padded sequence so lexical order stays chronological within one second.
 
 ## Antigravity CLI (`agy`)

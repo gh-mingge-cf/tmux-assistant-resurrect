@@ -185,6 +185,7 @@ jobs:
   # Linux-isms creeping into logic that WSL and MSYS2 users depend on.
   # The save/plugin hardening suites intentionally stay in the Linux/macOS jobs:
   # they verify POSIX symlink replacement, owner-only modes and signal status.
+  # The CodeBuddy suite does too: it drives the installers and config backups.
   windows:
     runs-on: windows-latest
     name: windows (portability canary)
@@ -199,7 +200,6 @@ jobs:
           bash test/copilot-unit-tests.sh
           bash test/cursor-unit-tests.sh
           bash test/grok-unit-tests.sh
-          bash test/codebuddy-unit-tests.sh
           bash test/relaunch-unit-tests.sh
           bash test/target-resolution-unit-tests.sh
           bash test/state-dir-unit-tests.sh

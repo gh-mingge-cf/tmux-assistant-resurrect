@@ -215,8 +215,8 @@ copies the current contents to
   `Users_me_.claude_settings.json.000003.20261105T103935Z.bak`, and are always
   `0600`, because these configs can hold credentials. They are kept outside the
   config's own directory so that a dotfiles repository never picks them up.
-- The 10 most recent backups per file are kept, plus the oldest one, which is the
-  file as it was before the plugin first changed it.
+- Up to 10 backups per file are kept: the oldest one, which is the file as it
+  was before the plugin first changed it, and the 9 most recent.
 - If a backup cannot be written, the config is left unchanged and a message is
   printed. Restore one with `cp <backup> <path>`.
 

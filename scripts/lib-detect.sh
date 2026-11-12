@@ -98,6 +98,19 @@ detect_tool() {
 	if [ "$tool" = "omp" ]; then
 		case "${1:-}" in __omp_worker_*) return 0 ;; esac
 	fi
+	if [ "$tool" = "codebuddy" ]; then
+		# Subcommands manage CodeBuddy rather than hold a conversation
+		# (commander also treats a bare first word as one, so a prompt cannot
+		# start with these either).
+		case "${1:-}" in
+		config | mcp | sandbox | plugin | project | doctor | update | install | cleanup | daemon | ps | logs | attach | kill | stop | rm | respawn | agents | auto-mode) return 0 ;;
+		esac
+		# Swarm teammates: CodeBuddy spawns and owns these panes itself, always
+		# with this fixed argv prefix (buildTeammateArgv in 2.157).
+		if [ "${1:-}" = "--serve" ] && [ "${2:-}" = "--teammate-mode" ]; then
+			return 0
+		fi
+	fi
 	printf '%s\n' "$tool"
 }
 

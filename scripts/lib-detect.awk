@@ -48,6 +48,11 @@ function detect_tool(line) {
 
 	if (tool == "opencode" && word[tool_at + 1] == "run") return ""
 	if (tool == "omp" && word[tool_at + 1] ~ /^__omp_worker_/) return ""
+	# Mirrors the CodeBuddy exclusions in lib-detect.sh.
+	if (tool == "codebuddy") {
+		if (word[tool_at + 1] ~ /^(config|mcp|sandbox|plugin|project|doctor|update|install|cleanup|daemon|ps|logs|attach|kill|stop|rm|respawn|agents|auto-mode)$/) return ""
+		if (word[tool_at + 1] == "--serve" && word[tool_at + 2] == "--teammate-mode") return ""
+	}
 	return tool
 }
 
