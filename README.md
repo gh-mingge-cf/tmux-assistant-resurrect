@@ -69,7 +69,7 @@ Session ID extraction uses tool-native mechanisms (infrastructure plumbing):
 |------|---------------|------------|------------|-------|
 | **Claude Code** | `SessionStart` hook state file (keyed by Claude PID) | `--resume` / `--session-id` in process args | Newest non-empty cwd-scoped transcript under `~/.claude/projects/` | Transcript lookup excludes IDs reserved by PID-specific state/argv and already emitted for another pane, but two unresolved Claude instances in one cwd remain ambiguous and an abandoned session can be selected |
 | **CodeBuddy Code** | `SessionStart` hook state file (keyed by CodeBuddy PID) | PID-keyed registry `$CODEBUDDY_CONFIG_DIR/sessions/<pid>.json` (default `~/.codebuddy`) | `--resume` / `-r` / `--session-id` in process args | The hook follows `/clear` and in-TUI `/resume`; CodeBuddy's own registry is synced once per process and lags behind them, so it is only a fallback (it covers sessions started before the hook was installed). Several instances in one cwd never collide |
-| **Cursor Agent CLI** | `sessionStart` hook state file (keyed by Cursor PID) | `--resume` in process args | - | Supports both the current `agent` and compatibility `cursor-agent` executable names; desktop Cursor hook events are ignored |
+| **Cursor Agent CLI** | Conversation store the process has open (`lsof`), then `sessionStart` hook state file (keyed by Cursor PID) | `--resume` in process args | - | Supports both the current `agent` and compatibility `cursor-agent` executable names; desktop Cursor hook events are ignored |
 | **GitHub Copilot CLI** | `$COPILOT_HOME/session-state/<uuid>/inuse.<pid>.lock` written by the live session | `--session-id` / `--resume` in process args | - | Plain glob keyed on the native PID — no `/proc`, no `lsof`, so it behaves identically on Linux, WSL and macOS |
 | **OpenCode** | `-s` / `--session` in process args | Plugin state file | SQLite DB query (`$XDG_DATA_HOME/opencode/opencode.db`, default `~/.local/share`) | Go binary overwrites process title; DB fallback matches most recent session by cwd |
 | **Codex CLI** | PID lookup in `~/.codex/session-tags.jsonl` | `resume` in process args | SQLite `~/.codex/state_*.sqlite` `threads` table (Codex >= 0.118); rollout JSONL `~/.codex/sessions/` (Codex ~0.100-0.117) | Codex runs via Node.js, so args are always visible in `ps` |
@@ -913,7 +913,15 @@ primary source of session IDs, with process args as a fallback. CLI flags like
 Cursor's user-level `sessionStart` hook provides a stable `session_id` (the
 conversation ID used by `--resume`). The tracking hook preserves the complete
 hook payload, captures configured environment variables, and writes
-`cursor-<PID>.json`. Its ancestry check accepts the current `agent` executable
+`cursor-<PID>.json`.
+
+`sessionStart` fires on the first prompt of a new conversation, but not for a
+`--resume` launch or an in-TUI `/resume`, so neither the hook state nor the argv
+follows a conversation switch. The save hook therefore asks `lsof` first which
+`~/.cursor/chats/<workspace-hash>/<session-id>/store.db` the PID has open: Cursor
+keeps the active conversation's store open and switches it on `/resume`. If the
+store is not open, or stores of more than one conversation are, it falls back
+to the hook state file and then to `--resume` in argv. Its ancestry check accepts the current `agent` executable
 and the legacy-compatible `cursor-agent` name, but deliberately writes nothing
 for hook events coming from Cursor Desktop. `sessionEnd` removes the state file;
 the save hook also reaps crash leftovers.

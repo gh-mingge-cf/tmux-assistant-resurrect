@@ -35,6 +35,20 @@ assert_eq "shell and awk detectors agree on current agent" "cursor" \
 	"$(awk_detect_tool 'agent --use-system-ca /opt/cursor/index.js --trust')"
 
 echo "== get_cursor_session =="
+# A fake lsof stands in for the open-file probe; with FAKE_LSOF_OUT unset it
+# reports nothing open, so the hook-state and argv cases below run as before.
+LSOF_BIN="$SANDBOX/lsof-bin"
+mkdir -p "$LSOF_BIN"
+cat >"$LSOF_BIN/lsof" <<'FAKE_LSOF'
+#!/usr/bin/env bash
+[ -n "${FAKE_LSOF_OUT:-}" ] && printf '%s\n' "$FAKE_LSOF_OUT"
+exit 0
+FAKE_LSOF
+chmod +x "$LSOF_BIN/lsof"
+ORIG_PATH="$PATH"
+export PATH="$LSOF_BIN:$PATH"
+unset FAKE_LSOF_OUT
+
 CURSOR_STATE="$TMUX_ASSISTANT_RESURRECT_DIR/cursor-4242.json"
 printf '%s\n' '{"session_id":"750b1c55-f1b2-4ff1-804e-9c38d1b2c7e2"}' >"$CURSOR_STATE"
 assert_eq "hook state is authoritative" "750b1c55-f1b2-4ff1-804e-9c38d1b2c7e2" \
@@ -42,6 +56,42 @@ assert_eq "hook state is authoritative" "750b1c55-f1b2-4ff1-804e-9c38d1b2c7e2" \
 assert_eq "resume arg is restart fallback" "8a8fbf72-344c-4264-acd4-2c251cfe54c0" \
 	"$(get_cursor_session 9999 'cursor-agent --resume=8a8fbf72-344c-4264-acd4-2c251cfe54c0')"
 assert_eq "bare agent without hook state stays unresolved" "" "$(get_cursor_session 9999 'agent')"
+
+echo "== get_cursor_session: open conversation store =="
+OPEN_ID=facde25c-0785-48ce-9f66-e30535762114
+CHATS=/home/me/.cursor/chats/e94f4e6e36afaff53deb175f806d79a0
+export FAKE_LSOF_OUT="p4242
+fcwd
+n/home/me/project
+f12u
+n$CHATS/$OPEN_ID/store.db
+f13u
+n$CHATS/$OPEN_ID/store.db-wal
+f14u
+n$CHATS/$OPEN_ID/store.db-shm"
+assert_eq "open store wins over hook state after an in-TUI /resume" "$OPEN_ID" \
+	"$(get_cursor_session 4242 'agent --resume 880e27a6-4306-4829-8e02-32736caa4ecd')"
+assert_eq "open store wins over the --resume argv" "$OPEN_ID" \
+	"$(get_cursor_session 9999 'agent --resume 880e27a6-4306-4829-8e02-32736caa4ecd')"
+
+export FAKE_LSOF_OUT="p4242
+n$CHATS/$OPEN_ID/store.db
+n$CHATS/0782f204-f015-425c-a6b9-c5d2a79ef177/store.db"
+assert_eq "two open conversations are ambiguous and fall back to hook state" \
+	"750b1c55-f1b2-4ff1-804e-9c38d1b2c7e2" "$(get_cursor_session 4242 'agent')"
+
+export FAKE_LSOF_OUT="p4242
+n$CHATS/not-a-uuid/store.db
+n/home/me/project/chats/x/$OPEN_ID/notes.db
+n/home/me/project/$OPEN_ID/store.db"
+assert_eq "non-UUID and non-chats paths are ignored" \
+	"750b1c55-f1b2-4ff1-804e-9c38d1b2c7e2" "$(get_cursor_session 4242 'agent')"
+
+export FAKE_LSOF_OUT="n$CHATS/$OPEN_ID/store.db"
+assert_eq "invalid pid never reaches lsof" "" "$(_cursor_open_session 'x1')"
+assert_eq "pid 1 is rejected" "" "$(_cursor_open_session 1)"
+unset FAKE_LSOF_OUT
+export PATH="$ORIG_PATH"
 rm -f "$CURSOR_STATE"
 assert_eq "current Cursor executable name is retained" "agent" \
 	"$(cursor_binary_from_args '/home/me/.local/bin/agent --use-system-ca /opt/cursor/index.js --trust')"

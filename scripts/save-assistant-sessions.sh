@@ -477,13 +477,26 @@ get_codebuddy_session() {
 get_cursor_session() {
 	local cursor_pid="$1"
 	local args="$2"
+	local sid=""
+
+	# The conversation the process has open right now. Cursor keeps one SQLite
+	# store per conversation at chats/<workspace-hash>/<session-id>/store.db and
+	# holds it open for as long as that conversation is active, switching it on
+	# an in-TUI `/resume`. This is the only source that follows such a switch:
+	# sessionStart fires on the first prompt of a new conversation, not on
+	# `--resume` launches or `/resume`, so the hook state and the argv both keep
+	# naming the conversation the process started with.
+	sid=$(_cursor_open_session "$cursor_pid" || true)
+	if [ -n "$sid" ]; then
+		printf '%s\n' "$sid"
+		return 0
+	fi
 
 	# Cursor's user-level sessionStart hook receives the stable session_id and
-	# runs for both new sessions and in-process session switches. The hook maps
-	# it to the owning CLI PID; desktop Cursor invocations are ignored by the
-	# hook because they have no `agent` / `cursor-agent` ancestor.
+	# maps it to the owning CLI PID; desktop Cursor invocations are ignored by
+	# the hook because they have no `agent` / `cursor-agent` ancestor. Used when
+	# the store is not open (yet), e.g. in the moment after startup.
 	local state_file="$STATE_DIR/cursor-${cursor_pid}.json"
-	local sid=""
 	if [ -f "$state_file" ]; then
 		sid=$(jq -r '.session_id // .conversation_id // empty' "$state_file" 2>/dev/null || true)
 		if [ -n "$sid" ]; then
@@ -497,6 +510,31 @@ get_cursor_session() {
 	# --resume=<id> or --resume <id>.
 	sid=$(_arg_value "$args" --resume)
 	[ -n "$sid" ] && printf '%s\n' "$sid"
+}
+
+# Print the session ID whose chats/<hash>/<uuid>/store.db (or its -wal/-shm)
+# the given PID has open. Prints nothing when lsof is unavailable, the store is
+# not open, or the process holds stores of more than one conversation: an
+# ambiguous answer must fall through rather than restore the wrong one.
+_cursor_open_session() {
+	local pid="$1"
+	case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$pid" -gt 1 ] || return 1
+	command -v lsof >/dev/null 2>&1 || return 1
+	# -n/-P skip name resolution; -a ANDs -p with the implicit file selection;
+	# -Fn emits one `n<path>` line per open file.
+	lsof -n -P -a -p "$pid" -Fn 2>/dev/null | awk '
+		/^n/ {
+			path = substr($0, 2)
+			if (path !~ /\/chats\/[^\/]+\/[0-9a-fA-F-]+\/store\.db(-wal|-shm)?$/) next
+			n = split(path, part, "/")
+			id = part[n - 1]
+			# UUID shape without regex intervals, which older awks lack.
+			if (length(id) != 36 || id !~ /^[0-9a-fA-F-]+$/ || substr(id, 9, 1) != "-" || substr(id, 14, 1) != "-" || substr(id, 19, 1) != "-" || substr(id, 24, 1) != "-") next
+			if (!(id in seen)) { seen[id] = 1; count++; found = id }
+		}
+		END { if (count == 1) print found }
+	'
 }
 
 cursor_binary_from_args() {
