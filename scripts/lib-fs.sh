@@ -151,6 +151,7 @@ backup_config_file() {
 
 	backup_dir=$(_config_backup_dir) || {
 		echo "tmux-assistant-resurrect: cannot prepare backup directory for $path" >&2
+		! declare -F notify_user >/dev/null || notify_user "$path left unchanged: cannot create the backup directory"
 		return 1
 	}
 	name=$(printf '%s' "${path#/}" | sed 's/[^A-Za-z0-9._-]/_/g')
@@ -177,6 +178,7 @@ backup_config_file() {
 		if ! cat "$target" >"$tmp" || ! ln "$tmp" "$final" 2>/dev/null; then
 			rm -f "$tmp"
 			echo "tmux-assistant-resurrect: cannot back up $path" >&2
+			! declare -F notify_user >/dev/null || notify_user "$path left unchanged: cannot write its backup"
 			return 1
 		fi
 		rm -f "$tmp"

@@ -505,6 +505,19 @@ process (2.157). `/clear` fires `SessionEnd` then `SessionStart` with the new ID
 - `test/codebuddy-unit-tests.sh` is hermetic. There is no CI coverage with the
   real binary: it needs an authenticated account.
 
+## User-visible warnings
+
+TPM discards the entry point's output and tmux-resurrect discards the hooks'
+stderr, so a failure there is invisible. `scripts/lib-notify.sh` provides
+`notify_user` (status line via `display-message -d`, de-duplicated for
+`NOTIFY_REPEAT_SECONDS` through `@assistant-resurrect-notified`, queued on a
+`client-attached[42]` hook when no client is attached, a no-op outside `$TMUX`
+or with `@assistant-resurrect-notify off`) and `assistant_state_dir_problem`,
+which explains an unusable state directory. The entry point, the save hook
+(exits 1 when the directory is missing and cannot be created, warns and continues when it exists read-only), the restore hook (only when nothing was saved), the track hooks
+(exit 0: never break the assistant's startup) and `backup_config_file` use them.
+A successful save calls `notify_clear`. Escape `#` (`##`) in anything shown.
+
 ## Configuration backups
 
 Every writer of a user-owned config (`tmux-assistant-resurrect.tmux` and the

@@ -27,6 +27,18 @@ source "$CURRENT_DIR/scripts/lib-fs.sh" || {
     exit 1
 }
 
+# shellcheck source=scripts/lib-detect.sh
+# In a subshell for the same reason as in lib-fs.sh: lib-detect.sh has its own
+# two-argument shell_quote, which would replace the one defined below.
+STATE_DIR_PROBLEM=$(
+    . "$CURRENT_DIR/scripts/lib-detect.sh" 2>/dev/null || exit 0
+    # shellcheck source=scripts/lib-notify.sh
+    . "$CURRENT_DIR/scripts/lib-notify.sh" 2>/dev/null || exit 0
+    assistant_state_dir_problem "$(assistant_state_dir)"
+)
+# shellcheck source=scripts/lib-notify.sh
+source "$CURRENT_DIR/scripts/lib-notify.sh" 2>/dev/null || notify_user() { :; }
+
 # Quote one shell word without allowing the path to expand when the hook runs.
 # shellcheck disable=SC1003
 shell_quote() {
@@ -528,6 +540,14 @@ install_opencode_plugin() {
 }
 
 # --- Run assistant hook installation ---
+
+# Hook installs back up the config first, and the backup lives in the state
+# directory: when it is unusable every install below is skipped. Nothing here
+# reaches the user otherwise (TPM discards this output).
+if [ -n "$STATE_DIR_PROBLEM" ]; then
+    echo "tmux-assistant-resurrect: $STATE_DIR_PROBLEM" >&2
+    notify_user "sessions cannot be saved or hooks installed: $STATE_DIR_PROBLEM"
+fi
 
 install_claude_hooks
 install_codebuddy_hooks

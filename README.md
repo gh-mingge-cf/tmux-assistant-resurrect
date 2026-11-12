@@ -199,6 +199,26 @@ After installing v1 or correcting tmux's `PATH`, reload the configuration to
 install its tracker. Restart OpenCode after removing a previously loaded plugin
 to clear its diagnostics.
 
+### Warnings in the status line
+
+Failures that would otherwise go unnoticed are shown with
+`tmux display-message` (for 15 seconds; queued until a client attaches when
+none is), in addition to the logs:
+
+- the state directory (`~/.local/state/tmux-assistant-resurrect`, or
+  `$TMUX_ASSISTANT_RESURRECT_DIR`) cannot be created or written, e.g. because
+  an earlier `sudo` left `~/.local/state` owned by root. Saves, hook installs
+  and session tracking all fail in that case; the message names the directory
+  and the fix (`sudo chown -R $USER ...`);
+- a config file was left unchanged because its backup could not be written.
+
+The same message is not repeated for 10 minutes, so a one-minute continuum
+interval does not flood the status line. Turn it off with:
+
+```tmux
+set -g @assistant-resurrect-notify 'off'
+```
+
 ### Configuration backups
 
 Every time the plugin rewrites a config file it does not own -- Claude's
@@ -512,6 +532,7 @@ cat "$RESURRECT_DIR/assistant-save.log"
 |---------|-------|
 | Save finds 0 sessions | Run `ps -eo pid= -o ppid= -o args= \| grep -E 'claude\|copilot\|opencode\|codex\|pi\|omp\|grok'` to verify assistants are running |
 | Session ID missing for Claude | Verify the hook is installed: `jq '.hooks.SessionStart' ~/.claude/settings.json` |
+| Warning "cannot create ~/.local/state/tmux-assistant-resurrect: ... not writable" | `~/.local/state` belongs to another user (often root, after a `sudo` command). Run `sudo chown -R $USER ~/.local/state`, then `tmux source-file ~/.tmux.conf` to reinstall the hooks and restart running assistants |
 | Session ID missing for CodeBuddy | Verify the hook is installed: `jq '.hooks.SessionStart' ~/.codebuddy/settings.json`, then restart CodeBuddy (hooks are read at startup). Check `ls ~/.local/state/tmux-assistant-resurrect/codebuddy-*.json`. A brand-new session that has not been trusted yet (the "Do you trust the files in this folder?" prompt) has fired no hook. If you set `CODEBUDDY_CONFIG_DIR`, set it for tmux too (`tmux set-environment -g CODEBUDDY_CONFIG_DIR ...`) so the installer and the macOS save hook see it |
 | Session ID missing, hook *is* installed | Check `assistant-save.log` — a `no session ID available` line names the state file it looked for. If that directory is empty but `ls ~/.local/state/tmux-assistant-resurrect` elsewhere is not, the two sides disagree on the path; see **State directory** below |
 | Session ID missing for Copilot | Check `ls ~/.copilot/session-state/*/inuse.*.lock` — the number in the filename must be the native Copilot PID from `ps`. If you set `COPILOT_HOME`, the save hook must see it too (tmux hooks do not inherit your shell profile; use `tmux set-environment -g COPILOT_HOME ...`) |

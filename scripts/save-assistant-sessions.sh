@@ -41,6 +41,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib-detect.sh"
 # shellcheck source=lib-log.sh
 source "$SCRIPT_DIR/lib-log.sh"
+# shellcheck source=lib-notify.sh
+source "$SCRIPT_DIR/lib-notify.sh"
 # shellcheck source=lib-replay.sh
 source "$SCRIPT_DIR/lib-replay.sh"
 
@@ -87,8 +89,26 @@ case "$SAVE_TIMEOUT" in
 esac
 
 # Shared with the SessionStart hook that writes what this reads; see the function.
-ensure_assistant_state_dir "$STATE_DIR"
-mkdir -p "$RESURRECT_DIR"
+# A state dir that cannot be written fails every save, and tmux-resurrect
+# shows nobody: say so in the status line before giving up.
+# An existing but read-only one still lets this read what the session hooks
+# wrote before; only the hooks and stale-file reaping are affected, so warn
+# and carry on.
+STATE_DIR_PROBLEM=$(assistant_state_dir_problem "$STATE_DIR")
+if [ -n "$STATE_DIR_PROBLEM" ]; then
+	if [ -d "$STATE_DIR" ]; then
+		echo "tmux-assistant-resurrect: new sessions cannot be tracked: $STATE_DIR_PROBLEM" >&2
+		notify_user "new sessions cannot be tracked: $STATE_DIR_PROBLEM"
+	else
+		echo "tmux-assistant-resurrect: assistant sessions not saved: $STATE_DIR_PROBLEM" >&2
+		notify_user "assistant sessions not saved: $STATE_DIR_PROBLEM"
+		exit 1
+	fi
+fi
+if ! ensure_assistant_state_dir "$STATE_DIR" || ! mkdir -p "$RESURRECT_DIR"; then
+	notify_user "assistant sessions not saved: cannot create $STATE_DIR or $RESURRECT_DIR"
+	exit 1
+fi
 
 # Log rotation and log() live in lib-log.sh, shared with the restore hook.
 open_assistant_log "$LOG_FILE" save
@@ -3149,8 +3169,10 @@ main() {
 
 	if [ "$UNRESOLVED_PANES" -gt 0 ]; then
 		log "saved $count assistant session(s) to $OUTPUT_FILE ($UNRESOLVED_PANES detected but unresolved)"
+		notify_clear
 	else
 		log "saved $count assistant session(s) to $OUTPUT_FILE"
+		notify_clear
 	fi
 	[ "$relaunch_count" -gt 0 ] && log "saved $relaunch_count vouched assistant relaunch command(s)"
 

@@ -820,6 +820,10 @@ test-grok:
 test-codebuddy:
     @"${TEST_BASH:-bash}" "{{repo_dir}}/test/codebuddy-unit-tests.sh"
 
+# Run hermetic tests for status-line warnings (no tmux server needed)
+test-notify:
+    @"${TEST_BASH:-bash}" "{{repo_dir}}/test/notify-unit-tests.sh"
+
 # Run hermetic Cursor Agent CLI tests (no binary or login required)
 test-cursor:
     @"${TEST_BASH:-bash}" "{{repo_dir}}/test/cursor-unit-tests.sh"

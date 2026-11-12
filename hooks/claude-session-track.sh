@@ -22,6 +22,16 @@ source "$HOOK_DIR/lib-claude-pid.sh"
 source "$HOOK_DIR/../scripts/lib-detect.sh"
 
 STATE_DIR="$(assistant_state_dir)"
+# Never fail the assistant's startup over this, but do not stay silent either:
+# without the state file the pane restores as a fresh session.
+# shellcheck source=../scripts/lib-notify.sh
+source "$HOOK_DIR/../scripts/lib-notify.sh"
+STATE_DIR_PROBLEM=$(assistant_state_dir_problem "$STATE_DIR")
+if [ -n "$STATE_DIR_PROBLEM" ]; then
+	echo "tmux-assistant-resurrect: session not tracked: $STATE_DIR_PROBLEM" >&2
+	notify_user "session not tracked: $STATE_DIR_PROBLEM"
+	exit 0
+fi
 # Shared with the save hook that reads what this writes; see the function.
 ensure_assistant_state_dir "$STATE_DIR"
 

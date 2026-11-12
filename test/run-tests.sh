@@ -491,6 +491,22 @@ else
 	fail "CodeBuddy focused unit suite"
 fi
 
+# --- Status-line warning tests ---
+
+suite "notify_unit"
+echo ""
+echo "=== Status-line warning tests ==="
+echo ""
+
+notify_unit_output=""
+if notify_unit_output=$("${TEST_BASH:-bash}" "$REPO_DIR/test/notify-unit-tests.sh" 2>&1); then
+	echo "$notify_unit_output"
+	pass "notify focused unit suite"
+else
+	echo "$notify_unit_output"
+	fail "notify focused unit suite"
+fi
+
 # --- Shared replay policy (drop-flags / drop-env) tests ---
 
 suite "replay_policy_unit"

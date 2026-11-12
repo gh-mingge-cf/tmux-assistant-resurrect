@@ -16,6 +16,8 @@ source "$SCRIPT_DIR/lib-detect.sh"
 source "$SCRIPT_DIR/lib-replay.sh"
 # shellcheck source=lib-log.sh
 source "$SCRIPT_DIR/lib-log.sh"
+# shellcheck source=lib-notify.sh
+source "$SCRIPT_DIR/lib-notify.sh"
 
 # Follow tmux-resurrect's own save-dir resolution (resurrect_data_dir in
 # lib-detect.sh) so we read the sidecar from wherever resurrect saved it.
@@ -73,6 +75,13 @@ pane_shell_name() {
 
 if [ ! -f "$INPUT_FILE" ]; then
 	log "no saved sessions found at $INPUT_FILE"
+	# Not an error by itself (nothing was running), but it is also what every
+	# save failing looks like from here.
+	STATE_DIR_PROBLEM=$(assistant_state_dir_problem "$(assistant_state_dir)")
+	if [ -n "$STATE_DIR_PROBLEM" ]; then
+		log "assistant sessions were not saved: $STATE_DIR_PROBLEM"
+		notify_user "no assistant sessions to restore; saving fails: $STATE_DIR_PROBLEM"
+	fi
 	exit 0
 fi
 
