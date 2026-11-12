@@ -830,6 +830,19 @@ to the default rather than being passed to `sleep`.
 > `@assistant-resurrect-clear-delay` sits between `clear-history` and the replay,
 > giving the pane a moment to settle before the resume command is sent.
 
+Before the first pane, restore also waits once for the shells tmux-resurrect
+just spawned to start. It is paid once per restore, not per pane, and accepts
+the same values:
+
+```bash
+set -g @assistant-resurrect-startup-delay '2'      # seconds before the first pane (default 2)
+```
+
+Too low a value only matters if a pane's shell has not started yet when restore
+reaches it: that pane is then skipped (logged as `is running '...' (not a
+shell), skipping`) rather than typed into. A slow shell profile (a heavy
+`.zshrc`, network calls, many panes starting at once) needs more headroom.
+
 ### Save-hook timeout (watchdog)
 
 Once the save hook reaches its main work — process detection, session-ID

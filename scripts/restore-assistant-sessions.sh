@@ -128,9 +128,15 @@ CLEAR_DELAY=$(tmux show-option -gqv @assistant-resurrect-clear-delay 2>/dev/null
 _valid_delay "$CLEAR_DELAY" || CLEAR_DELAY=0.3
 LAUNCH_STAGGER=$(tmux show-option -gqv @assistant-resurrect-launch-stagger 2>/dev/null || true)
 _valid_delay "$LAUNCH_STAGGER" || LAUNCH_STAGGER=1
+# One-off settle before the first pane, paid once per restore rather than per
+# pane: gives the shells tmux-resurrect just spawned time to start, since guard 1
+# skips a pane whose foreground process is not yet a shell (e.g. still `cat`-ing
+# restored pane contents). Same validation and fallback as the per-pane delays.
+STARTUP_DELAY=$(tmux show-option -gqv @assistant-resurrect-startup-delay 2>/dev/null || true)
+_valid_delay "$STARTUP_DELAY" || STARTUP_DELAY=2
 
 # Wait for panes to be fully initialized after resurrect restore
-sleep 2
+sleep "$STARTUP_DELAY"
 
 log "restoring $count assistant pane(s)..."
 

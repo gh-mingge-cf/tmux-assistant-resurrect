@@ -195,6 +195,7 @@ show-option)
 	@assistant-resurrect-drop-env) printf '%s\n' "${MOCK_DROP_ENV:-}" ;;
 	@assistant-resurrect-clear-delay) printf '%s\n' "${MOCK_CLEAR_DELAY:-}" ;;
 	@assistant-resurrect-launch-stagger) printf '%s\n' "${MOCK_LAUNCH_STAGGER:-}" ;;
+	@assistant-resurrect-startup-delay) printf '%s\n' "${MOCK_STARTUP_DELAY:-}" ;;
 	@assistant-resurrect-claude-drop-flags) printf '%s\n' "${MOCK_CLAUDE_DROP_FLAGS:-}" ;;
 	@assistant-resurrect-claude-drop-env) printf '%s\n' "${MOCK_CLAUDE_DROP_ENV:-}" ;;
 	@assistant-resurrect-relaunch) printf '%s\n' "${MOCK_RELAUNCH_ENABLED:-on}" ;;
@@ -1179,6 +1180,30 @@ for bad in 'abc' '1;rm' '1.2.3' '.' '-1'; do
 	assert_eq "rejected value [$bad] never reaches sleep" "0" "$(pace_counts "$bad")"
 done
 export MOCK_CLEAR_DELAY='' MOCK_LAUNCH_STAGGER=''
+
+echo "== startup delay is paid once per restore and is configurable =="
+export MOCK_STARTUP_DELAY=''
+run_restore
+assert_eq "unset option keeps the startup delay at 2, paid once" "1" "$(pace_counts 2)"
+
+export MOCK_STARTUP_DELAY='0.5'
+run_restore
+assert_eq "fractional startup delay is passed through once" "1" "$(pace_counts 0.5)"
+assert_eq "no default startup sleep remains once overridden" "0" "$(pace_counts 2)"
+assert_eq "both panes are still replayed with a short startup delay" "2" \
+	"$(grep -c '^send-keys|%4[01]|command claude' "$TMUX_LOG")"
+
+export MOCK_STARTUP_DELAY='0'
+run_restore
+assert_eq "zero startup delay is honoured" "0" "$(pace_counts 2)"
+
+for bad in 'abc' '1;rm' '1.2.3' '.' '-1'; do
+	export MOCK_STARTUP_DELAY="$bad"
+	run_restore
+	assert_eq "rejected startup delay [$bad] falls back to 2" "1" "$(pace_counts 2)"
+	assert_eq "rejected startup delay [$bad] never reaches sleep" "0" "$(pace_counts "$bad")"
+done
+export MOCK_STARTUP_DELAY=''
 
 echo "restore unit tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
