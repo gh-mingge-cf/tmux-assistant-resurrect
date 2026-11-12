@@ -68,11 +68,11 @@ Session ID extraction uses tool-native mechanisms (infrastructure plumbing):
 | Tool | Primary method | Fallback 1 | Fallback 2 | Notes |
 |------|---------------|------------|------------|-------|
 | **Claude Code** | `SessionStart` hook state file (keyed by Claude PID) | `--resume` / `--session-id` in process args | Newest non-empty cwd-scoped transcript under `~/.claude/projects/` | Transcript lookup excludes IDs reserved by PID-specific state/argv and already emitted for another pane, but two unresolved Claude instances in one cwd remain ambiguous and an abandoned session can be selected |
-| **CodeBuddy Code** | `SessionStart` hook state file (keyed by CodeBuddy PID) | PID-keyed registry `$CODEBUDDY_CONFIG_DIR/sessions/<pid>.json` (default `~/.codebuddy`) | `--resume` / `-r` / `--session-id` in process args | The hook follows `/clear` and in-TUI `/resume`; CodeBuddy's own registry is synced once per process and lags behind them, so it is only a fallback (it covers sessions started before the hook was installed). Several instances in one cwd never collide |
+| **CodeBuddy Code** | `Registered mainSession` lines CodeBuddy logs for the PID (`$CODEBUDDY_CONFIG_DIR/logs/`), then `SessionStart` hook state file (keyed by CodeBuddy PID) | PID-keyed registry `$CODEBUDDY_CONFIG_DIR/sessions/<pid>.json` (default `~/.codebuddy`) | `--resume` / `-r` / `--session-id` in process args | The log follows `/clear` and in-TUI `/resume`; `SessionStart` does not fire for `/resume`, so the hook follows only `/clear`. CodeBuddy's own registry is synced once per process and lags behind them, so it is only a fallback (it covers sessions started before the hook was installed). Several instances in one cwd never collide |
 | **Cursor Agent CLI** | Conversation store the process has open (`lsof`), then `sessionStart` hook state file (keyed by Cursor PID) | `--resume` in process args | - | Supports both the current `agent` and compatibility `cursor-agent` executable names; desktop Cursor hook events are ignored |
 | **GitHub Copilot CLI** | `$COPILOT_HOME/session-state/<uuid>/inuse.<pid>.lock` written by the live session | `--session-id` / `--resume` in process args | - | Plain glob keyed on the native PID — no `/proc`, no `lsof`, so it behaves identically on Linux, WSL and macOS |
 | **OpenCode** | `-s` / `--session` in process args | Plugin state file | SQLite DB query (`$XDG_DATA_HOME/opencode/opencode.db`, default `~/.local/share`) | Go binary overwrites process title; DB fallback matches most recent session by cwd |
-| **Codex CLI** | PID lookup in `~/.codex/session-tags.jsonl` | `resume` in process args | SQLite `~/.codex/state_*.sqlite` `threads` table (Codex >= 0.118); rollout JSONL `~/.codex/sessions/` (Codex ~0.100-0.117) | Codex runs via Node.js, so args are always visible in `ps` |
+| **Codex CLI** | PID lookup in `~/.codex/session-tags.jsonl` (older releases), then the process's newest thread in the log DB `~/.codex/logs_*.sqlite` (follows in-TUI `/resume`) | `resume` in process args | SQLite `~/.codex/state_*.sqlite` `threads` table (Codex >= 0.118); rollout JSONL `~/.codex/sessions/` (Codex ~0.100-0.117) | Codex runs via Node.js, so args are always visible in `ps` |
 | **Pi** | Session header lookup in `~/.pi/agent/sessions/--<cwd>--/*.jsonl` | `--session` in process args | - | Session-file lookup is cwd-scoped and uses process-time scoring + dedup |
 | **Oh My Pi** | Terminal breadcrumb + session JSONL lookup (`$XDG_STATE_HOME/omp`, `$XDG_DATA_HOME/omp`) | `--resume` / `-r` in process args | `--session-dir` / `--profile` scoped lookup | Distinct `omp` tool; no hook/plugin required |
 | **Antigravity CLI (`agy`)** | PID-owned CLI log | `--conversation <UUID>` in process args | - | No cwd/newest-session guessing; log format is an observed contract |
@@ -945,9 +945,14 @@ also cleans up its state file on process exit (SIGINT, SIGTERM).
 
 ### Codex CLI
 
-Codex natively writes PID-to-session mappings in
-`~/.codex/session-tags.jsonl`. The save script reads this file directly -- no
-additional hook is needed. `CODEX_HOME` replaces the whole `~/.codex` path, the
+Older Codex releases write PID-to-session mappings in
+`~/.codex/session-tags.jsonl`, which the save script reads directly. Current
+releases (observed on 0.144) no longer write it; instead the save script reads
+Codex's own log DB, `~/.codex/logs_*.sqlite`, whose rows carry
+`process_uuid = pid:<pid>:...` and the thread they belong to. The thread of the
+process's newest row is the conversation it is in now, so an in-TUI `/resume`
+is followed, which the `codex resume <id>` argv is not. No additional hook is
+needed. `CODEX_HOME` replaces the whole `~/.codex` path, the
 same way `COPILOT_HOME` and `GROK_HOME` do: on Linux/WSL the save hook reads the
 Codex process's own value from `/proc`; on macOS, set it for tmux too
 (`tmux set-environment -g CODEX_HOME ...`).

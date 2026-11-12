@@ -428,9 +428,22 @@ get_codebuddy_session() {
 
 	_codebuddy_is_interactive "$args" || return 0
 
-	# Method 1 (primary): SessionStart hook state file. The only source that
-	# follows /clear and an in-TUI /resume, both of which change the conversation
-	# without changing the process.
+	# Method 1 (primary): CodeBuddy's own log. Every change of the TUI's main
+	# conversation -- startup, /clear and an in-TUI /resume -- is logged as
+	# `[pid=<pid>] [waitFor] Registered mainSession: id=<id>`. SessionStart does
+	# not fire for /resume (observed on 2.157), so this is the only source that
+	# follows it; lines older than the process are ignored.
+	if command -v python3 >/dev/null 2>&1; then
+		sid=$(python3 "$PY_DIR/codebuddy_log_session.py" "$(codebuddy_home "$codebuddy_pid")" \
+			"$codebuddy_pid" "$(get_process_start_epoch "$codebuddy_pid")" 2>/dev/null || true)
+		if [ -n "$sid" ]; then
+			printf '%s\n' "$sid"
+			return 0
+		fi
+	fi
+
+	# Method 2: SessionStart hook state file. Follows /clear but not an in-TUI
+	# /resume; used when the log has no line for this process.
 	local state_file="$STATE_DIR/codebuddy-${codebuddy_pid}.json"
 	if [ -f "$state_file" ]; then
 		sid=$(jq -r '.session_id // empty' "$state_file" 2>/dev/null || true)
@@ -440,7 +453,7 @@ get_codebuddy_session() {
 		fi
 	fi
 
-	# Method 2: CodeBuddy's own PID-keyed registry. It still separates panes
+	# Method 3: CodeBuddy's own PID-keyed registry. It still separates panes
 	# sharing a cwd, and covers sessions started before the hook was installed,
 	# but it is synced once per process and so can lag behind a /clear. Until
 	# that sync, and for --serve, sessionId is a placeholder such as
@@ -459,7 +472,7 @@ get_codebuddy_session() {
 		fi
 	fi
 
-	# Method 3: explicit selector in argv, for the moment right after a restore.
+	# Method 4: explicit selector in argv, for the moment right after a restore.
 	# Comes last because --fork-session makes it name the parent conversation.
 	# `-r` also opens a picker with no value, so a following prompt word
 	# (`codebuddy -r fix the bug`) must not be read as an ID: --resume values
@@ -908,9 +921,23 @@ get_codex_session() {
 		fi
 	fi
 
+	# Method 1b: Codex's own log DB ($CODEX_HOME/logs_*.sqlite). Its rows carry
+	# `process_uuid = pid:<pid>:...` and the thread they belong to, so the
+	# thread of the process's newest row is the conversation it is in now --
+	# including after an in-TUI /resume, which the argv below never follows.
+	# Current releases no longer write session-tags.jsonl, so this is primary.
+	local sid
+	if command -v python3 >/dev/null 2>&1; then
+		sid=$(python3 "$PY_DIR/codex_log_thread.py" "$codex_root" \
+			"$(get_process_start_epoch "$child_pid")" "$child_pid" 2>/dev/null || true)
+		if [ -n "$sid" ]; then
+			echo "$sid"
+			return
+		fi
+	fi
+
 	# Method 2: resume arg in process args (chicken-and-egg fallback)
 	# After restore, codex is launched as `codex resume <session_id>`.
-	local sid
 	sid=$(_codex_resume_arg "$args" "$child_pid")
 	if [ -n "$sid" ]; then
 		echo "$sid"

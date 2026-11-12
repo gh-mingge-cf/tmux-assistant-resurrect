@@ -906,6 +906,44 @@ db = sqlite3.connect(sys.argv[1])
 db.execute("CREATE TABLE future_schema (id TEXT)")
 db.close()
 PY
+echo "== codex_log_thread.py follows the process's newest logged thread =="
+LOG_ROOT=$(mktemp -d)
+python3 - "$LOG_ROOT" <<'PY'
+import sqlite3, sys, time
+root = sys.argv[1]
+now = int(time.time())
+db = sqlite3.connect(root + "/logs_2.sqlite")
+db.execute("CREATE TABLE logs (id INTEGER PRIMARY KEY, ts INTEGER, ts_nanos INTEGER, thread_id TEXT, process_uuid TEXT)")
+rows = [
+    (now - 30, 0, "thread-a", "pid:4242:u1"),
+    (now - 20, 0, "thread-b", "pid:4242:u1"),   # in-TUI /resume to b
+    (now - 10, 0, None, "pid:4242:u1"),         # threadless line
+    (now - 5, 0, "thread-x", "pid:5151:u2"),    # another process
+    (now - 3, 0, "thread-gone", "pid:4242:u1"), # not in the state DB
+    (now - 9000, 0, "thread-old", "pid:6161:u3"),
+]
+db.executemany("INSERT INTO logs (ts, ts_nanos, thread_id, process_uuid) VALUES (?,?,?,?)", rows)
+db.commit()
+st = sqlite3.connect(root + "/state_5.sqlite")
+st.execute("CREATE TABLE threads (id TEXT)")
+st.executemany("INSERT INTO threads VALUES (?)", [("thread-a",), ("thread-b",), ("thread-x",), ("thread-old",)])
+st.commit()
+PY
+assert_eq "codex log: newest known thread of the pid" "thread-b" \
+	"$(python3 "$ROOT_DIR/scripts/py/codex_log_thread.py" "$LOG_ROOT" "" 4242)"
+assert_eq "codex log: launcher and child pids are searched together" "thread-x" \
+	"$(python3 "$ROOT_DIR/scripts/py/codex_log_thread.py" "$LOG_ROOT" "" 4242 5151)"
+assert_eq "codex log: rows older than the process are ignored" "" \
+	"$(python3 "$ROOT_DIR/scripts/py/codex_log_thread.py" "$LOG_ROOT" "$(($(date +%s) - 60))" 6161)"
+assert_eq "codex log: non-numeric pids are dropped" "" \
+	"$(python3 "$ROOT_DIR/scripts/py/codex_log_thread.py" "$LOG_ROOT" "" "4242%")"
+rm -f "$LOG_ROOT/state_5.sqlite"
+assert_eq "codex log: without a state DB the newest thread is taken" "thread-gone" \
+	"$(python3 "$ROOT_DIR/scripts/py/codex_log_thread.py" "$LOG_ROOT" "" 4242)"
+assert_eq "codex log: missing log DB prints nothing" "" \
+	"$(python3 "$ROOT_DIR/scripts/py/codex_log_thread.py" "$LOG_ROOT/nope" "" 4242)"
+rm -rf "$LOG_ROOT"
+
 if bad_output=$(python3 "$ROOT_DIR/scripts/py/codex_state_db.py" "$BAD_CODEX" /work 10 2>&1); then
     assert_eq "Codex DB schema drift is a quiet fallback" "" "$bad_output"
 else

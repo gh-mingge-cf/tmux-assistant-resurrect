@@ -98,6 +98,40 @@ assert_eq "hook state wins over a registry that lags behind /clear" "sid-after-c
 	"$(get_codebuddy_session 2001 'node /bin/codebuddy')"
 rm -f "$STATE_DIR/codebuddy-2001.json"
 
+echo "== get_codebuddy_session: own log follows /clear and in-TUI /resume =="
+# A fixture log in CodeBuddy 2.157's shape. Lines are written for "now" so the
+# process-start bound (taken from `ps`, i.e. this shell) admits them.
+CB_LOG_DIR="$CODEBUDDY_CONFIG_DIR/logs/$(date +%Y-%m-%d)"
+mkdir -p "$CB_LOG_DIR"
+cb_log_line() { # <pid> <id> [seconds offset from now]
+	local when=$(($(date +%s) + ${3:-0}))
+	printf '[%s.123] [Info] [pid=%s] [waitFor] Registered mainSession: id=%s, meta=null\n' \
+		"$(date -r "$when" '+%m/%d/%Y, %-I:%M:%S %p' 2>/dev/null || date -d "@$when" '+%m/%d/%Y, %-I:%M:%S %p')" \
+		"$1" "$2" >>"$CB_LOG_DIR/work__0000.log"
+}
+LIVE=$$
+L1=01a1cde9-c3ec-7442-ad53-f6464a1b60cb
+L2=01a1af80-be75-7e6b-9884-350e147ba2a2
+printf '{"session_id":"%s","source":"startup"}\n' "$L1" >"$STATE_DIR/codebuddy-$LIVE.json"
+cb_log_line "$LIVE" "$L1" 1
+cb_log_line "$LIVE" "$L2" 2
+cb_log_line 999999 01a1ffff-0000-7000-8000-000000000000 3
+assert_eq "newest mainSession line wins over the stale hook state" "$L2" \
+	"$(get_codebuddy_session "$LIVE" 'node /bin/codebuddy')"
+assert_eq "another pid's lines are ignored" "$L2" \
+	"$(python3 "$REPO_DIR/scripts/py/codebuddy_log_session.py" "$CODEBUDDY_CONFIG_DIR" "$LIVE" "")"
+assert_eq "lines older than the process are ignored" "" \
+	"$(python3 "$REPO_DIR/scripts/py/codebuddy_log_session.py" "$CODEBUDDY_CONFIG_DIR" "$LIVE" "$(($(date +%s) + 3600))")"
+assert_eq "non-numeric pid is rejected" "" \
+	"$(python3 "$REPO_DIR/scripts/py/codebuddy_log_session.py" "$CODEBUDDY_CONFIG_DIR" "x$LIVE" "")"
+cb_log_line "$LIVE" "interactive-$LIVE" 4
+assert_eq "placeholder ids in the log are skipped" "$L2" \
+	"$(get_codebuddy_session "$LIVE" 'node /bin/codebuddy')"
+rm -f "$CB_LOG_DIR/work__0000.log"
+assert_eq "without a log line the hook state is used" "$L1" \
+	"$(get_codebuddy_session "$LIVE" 'node /bin/codebuddy')"
+rm -f "$STATE_DIR/codebuddy-$LIVE.json"
+
 echo "== codebuddy_home: CODEBUDDY_CONFIG_DIR from the process wins =="
 CB_PROC="$SANDBOX/proc"
 mkdir -p "$CB_PROC/2005" "$SANDBOX/alt/sessions"
