@@ -4,6 +4,16 @@
 # Tests set classify_only=1 to exercise this exact production implementation
 # without maintaining another copy of the patterns.
 
+# Mirrors cursor_runtime_prefix in lib-detect.sh: `--` node flags from
+# word[i] on, then the launcher's absolute <package>/index.js.
+function cursor_runtime_prefix(i) {
+	for (; i <= n; i++) {
+		if (word[i] ~ /^\/.*\/index\.js$/) return 1
+		if (word[i] !~ /^--./) return 0
+	}
+	return 0
+}
+
 function detect_tool(line) {
 	# Whole-array `delete word` is an extension, not POSIX awk. Clear entries
 	# individually so repeated classifications also work with older BSD awk.
@@ -25,7 +35,7 @@ function detect_tool(line) {
 		tool = "cursor"
 	} else if (first == "codebuddy" || first == "codebuddy-code") {
 		tool = "codebuddy"
-	} else if (first == "agent" && word[2] == "--use-system-ca" && word[3] ~ /\/index\.js$/) {
+	} else if (first == "agent" && cursor_runtime_prefix(2)) {
 		tool = "cursor"
 	} else if (first == "node" || first == "nodejs" || first == "bun" ||
 	           first == "deno" || first == "bash" || first == "sh" ||
@@ -37,7 +47,7 @@ function detect_tool(line) {
 			tool = "cursor"
 		} else if (tool == "codebuddy" || tool == "codebuddy-code" || tool == "cbc") {
 			tool = "codebuddy"
-		} else if (tool == "agent" && word[3] == "--use-system-ca" && word[4] ~ /\/index\.js$/) {
+		} else if (tool == "agent" && cursor_runtime_prefix(3)) {
 			tool = "cursor"
 		} else if (!(tool == "claude" || tool == "copilot" || tool == "opencode" ||
 		             tool == "codex" || tool == "pi" || tool == "omp" || tool == "grok" || tool == "agy")) return ""

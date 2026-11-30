@@ -2561,24 +2561,26 @@ extract_cli_args() {
 		esac
 	fi
 
-	# Current Cursor launchers insert Node's `--use-system-ca` plus the packaged
-	# index.js before the user's argv. They are implementation details, not
-	# Cursor options; replaying them makes index.js look like an initial prompt
-	# and discards every real flag after it.
+	# Current Cursor launchers insert Node flags (`--disable-sigusr1`,
+	# `--use-system-ca`, ...) plus the packaged index.js before the user's argv.
+	# They are implementation details, not Cursor options; replaying them makes
+	# index.js look like an initial prompt and discards every real flag after
+	# it, and the replayed Node flags make the CLI exit on an unknown option.
 	if [ "$tool" = "cursor" ]; then
-		case "$args" in
-		--use-system-ca\ *)
-			local cursor_runtime_tail cursor_runtime_script
-			cursor_runtime_tail="${args#--use-system-ca }"
-			cursor_runtime_script="${cursor_runtime_tail%% *}"
-			case "$cursor_runtime_script" in
-			*/index.js)
-				args="${cursor_runtime_tail#"$cursor_runtime_script"}"
+		local reglob=""
+		case "$-" in *f*) ;; *) reglob=1 ;; esac
+		set -f
+		# shellcheck disable=SC2086 # deliberate tokenization of flattened ps argv
+		if cursor_runtime_prefix $args; then
+			local cursor_runtime_token
+			while [ -n "$args" ]; do
+				cursor_runtime_token="${args%% *}"
+				args="${args#"$cursor_runtime_token"}"
 				args="${args# }"
-				;;
-			esac
-			;;
-		esac
+				case "$cursor_runtime_token" in /*/index.js) break ;; esac
+			done
+		fi
+		if [ -n "$reglob" ]; then set +f; fi
 	fi
 
 	# Same preference for Claude: where the kernel still has the boundaries, a

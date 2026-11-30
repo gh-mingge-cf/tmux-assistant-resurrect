@@ -3,6 +3,7 @@
 # Sourced by save-assistant-sessions.sh and restore-assistant-sessions.sh.
 #
 # Provides:
+#   cursor_runtime_prefix <tokens...> — Cursor launcher's node runtime prefix?
 #   detect_tool <args>           — returns tool name or empty string
 #   relaunch_canon <tool> <argv> — canonical session-less command, or failure
 #   relaunch_shape_ok <canon>    — advisory candidate-shape filter
@@ -12,6 +13,23 @@
 #   match_pane_id <s> <w> <p>    — filters a pane table on stdin to one pane id
 #   resolve_tmux_pane_id <s> <w> <p> — prints the live %N for a saved pane
 #   resurrect_data_dir           — prints tmux-resurrect's save directory
+
+# --- cursor_runtime_prefix ---
+# Cursor's launcher execs `node [node flags...] <package>/index.js <user argv>`
+# with argv[0] kept as `agent`/`cursor-agent`. The node flags vary by version
+# and environment (--use-system-ca, --disable-sigusr1, or none), so accept any
+# run of `--` options before the absolute index.js path. Takes the argv tokens
+# after the executable; succeeds when they start with that runtime prefix.
+cursor_runtime_prefix() {
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		/*/index.js) return 0 ;;
+		--?*) shift ;;
+		*) return 1 ;;
+		esac
+	done
+	return 1
+}
 
 # --- detect_tool ---
 # Match the executable token (or a script passed directly to a known runtime),
@@ -65,8 +83,7 @@ detect_tool() {
 	agent)
 		# `agent` is too generic to accept by name alone. Cursor's current
 		# launcher exposes this stable runtime prefix in the process argv.
-		[ "${2:-}" = "--use-system-ca" ] || return 0
-		case "${3:-}" in */index.js) ;; *) return 0 ;; esac
+		cursor_runtime_prefix "${@:2}" || return 0
 		tool="cursor"
 		shift
 		;;
@@ -79,8 +96,8 @@ detect_tool() {
 		# runtime: as a bare binary the name also belongs to the COIN-OR solver.
 		codebuddy | codebuddy-code | cbc) tool="codebuddy" ;;
 		agent)
-			[ "${3:-}" = "--use-system-ca" ] || return 0
-			case "${4:-}" in */index.js) tool="cursor" ;; *) return 0 ;; esac
+			cursor_runtime_prefix "${@:3}" || return 0
+			tool="cursor"
 			;;
 		*) return 0 ;;
 		esac

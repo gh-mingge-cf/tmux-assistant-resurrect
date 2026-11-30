@@ -26,13 +26,21 @@ assert_eq "legacy cursor-agent binary" "cursor" "$(detect_tool 'cursor-agent --r
 assert_eq "current agent binary" "cursor" "$(detect_tool 'agent --use-system-ca /opt/cursor/index.js --trust')"
 assert_eq "absolute current agent binary" "cursor" \
 	"$(detect_tool '/home/me/.local/bin/agent --use-system-ca /opt/cursor/index.js --model auto')"
+assert_eq "agent binary with extra node flags" "cursor" \
+	"$(detect_tool 'agent --disable-sigusr1 --use-system-ca /opt/cursor/index.js --trust')"
+assert_eq "agent binary without node flags" "cursor" "$(detect_tool 'agent /opt/cursor/index.js --trust')"
 assert_eq "unrelated generic agent is ignored" "" "$(detect_tool '/usr/local/bin/agent --model auto')"
+assert_eq "generic agent with a relative index.js is ignored" "" "$(detect_tool 'agent --debug src/index.js')"
 assert_eq "agent-like argument is not Cursor" "" "$(detect_tool 'vim /tmp/cursor-agent')"
 awk_detect_tool() {
 	printf '%s\n' "$1" | awk -v classify_only=1 -f "$REPO_DIR/scripts/lib-detect.awk"
 }
 assert_eq "shell and awk detectors agree on current agent" "cursor" \
 	"$(awk_detect_tool 'agent --use-system-ca /opt/cursor/index.js --trust')"
+assert_eq "shell and awk detectors agree on extra node flags" "cursor" \
+	"$(awk_detect_tool 'agent --disable-sigusr1 --use-system-ca /opt/cursor/index.js --trust')"
+assert_eq "awk detector ignores generic agent with a relative index.js" "" \
+	"$(awk_detect_tool 'agent --debug src/index.js')"
 
 echo "== get_cursor_session =="
 # A fake lsof stands in for the open-file probe; with FAKE_LSOF_OUT unset it
@@ -102,6 +110,12 @@ echo "== extract_cli_args =="
 assert_eq "strip resume and prompt, preserve mode/model/sandbox" \
 	"--mode plan --model auto --sandbox enabled" \
 	"$(extract_cli_args cursor 'agent --use-system-ca /opt/cursor/index.js --mode plan --resume 750b1c55-f1b2-4ff1-804e-9c38d1b2c7e2 --model auto --sandbox enabled explain this')"
+assert_eq "strip every node flag before index.js" "--yolo --model=claude-opus-5-5-high" \
+	"$(extract_cli_args cursor '/home/me/.local/bin/cursor-agent --disable-sigusr1 --use-system-ca /home/me/.local/share/cursor-agent/versions/2026.11.22-e9042b2/index.js --yolo --model=claude-opus-5-5-high --resume 99fb9abd-8eb5-46fb-8b29-37d74739a81e')"
+assert_eq "strip index.js without node flags" "--trust" \
+	"$(extract_cli_args cursor 'agent /opt/cursor/index.js --trust')"
+assert_eq "user flags without a runtime prefix are kept" "--yolo" \
+	"$(extract_cli_args cursor 'cursor-agent --yolo src/index.js')"
 assert_eq "strip continue and credential" "--force" \
 	"$(extract_cli_args cursor 'cursor-agent --continue --api-key secret --force')"
 
@@ -165,6 +179,16 @@ JSON
 CURSOR_HOOK_STATE=$(find "$TMUX_ASSISTANT_RESURRECT_DIR" -name 'cursor-*.json' -type f -print -quit)
 assert_eq "hook finds interpreter-launched cursor-agent ancestor" \
 	"aa8fbf72-344c-4264-acd4-2c251cfe54c2" \
+	"$(jq -r '.session_id' "$CURSOR_HOOK_STATE" 2>/dev/null)"
+
+rm -f "$CURSOR_HOOK_STATE"
+FAKE_PS_ARGS='/opt/cursor/agent --disable-sigusr1 --use-system-ca /opt/cursor/index.js --trust' PATH="$FAKE_BIN:$PATH" \
+	"${BASH:-bash}" "$REPO_DIR/hooks/cursor-session-track.sh" <<'JSON'
+{"session_id":"da8fbf72-344c-4264-acd4-2c251cfe54c5","hook_event_name":"sessionStart"}
+JSON
+CURSOR_HOOK_STATE=$(find "$TMUX_ASSISTANT_RESURRECT_DIR" -name 'cursor-*.json' -type f -print -quit)
+assert_eq "hook finds agent launched with extra node flags" \
+	"da8fbf72-344c-4264-acd4-2c251cfe54c5" \
 	"$(jq -r '.session_id' "$CURSOR_HOOK_STATE" 2>/dev/null)"
 
 rm -f "$CURSOR_HOOK_STATE"

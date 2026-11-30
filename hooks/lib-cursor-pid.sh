@@ -3,6 +3,19 @@
 # Cursor hooks may also run inside the desktop app, so unlike the Claude helper
 # this deliberately has no $PPID fallback: a non-CLI hook must write no state.
 
+# Same rule as cursor_runtime_prefix in scripts/lib-detect.sh: any `--` node
+# flags followed by the launcher's absolute <package>/index.js.
+_cursor_runtime_prefix() {
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		/*/index.js) return 0 ;;
+		--?*) shift ;;
+		*) return 1 ;;
+		esac
+	done
+	return 1
+}
+
 find_cursor_pid() {
 	local pid="$PPID"
 	local max_depth=8
@@ -25,13 +38,9 @@ find_cursor_pid() {
 			return 0
 			;;
 		agent)
-			if [ "${2:-}" = "--use-system-ca" ]; then
-				case "${3:-}" in
-				*/index.js)
-					printf '%s\n' "$pid"
-					return 0
-					;;
-				esac
+			if _cursor_runtime_prefix "${@:2}"; then
+				printf '%s\n' "$pid"
+				return 0
 			fi
 			;;
 		node | nodejs | bun | deno | bash | sh | dash | ksh | zsh)
@@ -49,13 +58,9 @@ find_cursor_pid() {
 				return 0
 				;;
 			agent)
-				if [ "${3:-}" = "--use-system-ca" ]; then
-					case "${4:-}" in
-					*/index.js)
-						printf '%s\n' "$pid"
-						return 0
-						;;
-					esac
+				if _cursor_runtime_prefix "${@:3}"; then
+					printf '%s\n' "$pid"
+					return 0
 				fi
 				;;
 			esac
